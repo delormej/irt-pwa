@@ -43,6 +43,7 @@ import {
   encodeTargetPower,
   encodeTrackResistance,
 } from '../ant/irtProtocol';
+import { IrtSettingsBackup } from '../ant/settingsBackup';
 import {
   DiscoveredAntDevice,
   PacketLogEntry,
@@ -615,6 +616,124 @@ export function useAntDevice() {
     [sendPayload],
   );
 
+  const restoreSettingsBackup = useCallback(
+    async (backup: IrtSettingsBackup, persist: boolean) => {
+      const stick = stickRef.current;
+      const dev = activeDeviceRef.current;
+      if (!stick || !dev) {
+        throw new Error('Connect to a roller before restoring settings.');
+      }
+
+      const isFec = dev.deviceType === DeviceType.FEC;
+      setError(null);
+      setBusy(true);
+      setStatusMessage('Restoring settings from backup…');
+
+      const sendStep = async (payload: Uint8Array, note: string) => {
+        await stick.sendAcknowledged(payload, 5, note);
+        await new Promise((r) => setTimeout(r, 350));
+      };
+
+      try {
+        let count = 0;
+        if (isFec && backup.fec) {
+          if (backup.fec.irtSettings) {
+            const s = backup.fec.irtSettings;
+            await sendStep(
+              encodeFecWriteIrtSettings({
+                drag: s.drag,
+                rr: s.rr,
+                servoOffset: s.servoOffset,
+                settingsFlags: s.settingsFlags,
+                persist,
+              }),
+              'Restore 0xF2 IRT Settings',
+            );
+            count++;
+          }
+          if (backup.fec.userConfig) {
+            const u = backup.fec.userConfig;
+            await sendStep(
+              encodeFecWriteUserConfig({
+                userWeightKg: u.userWeightKg,
+                bikeWeightKg: u.bikeWeightKg,
+              }),
+              'Restore 0x37 User Config',
+            );
+            count++;
+          }
+          if (backup.fec.powerAdjust) {
+            const p = backup.fec.powerAdjust;
+            await sendStep(
+              encodeFecWritePowerAdjust({
+                ...p,
+                persist,
+              }),
+              'Restore 0xF3 Power Adjust',
+            );
+            count++;
+          }
+        } else if (!isFec && backup.legacy) {
+          const l = backup.legacy;
+          if (l.crrSlope !== undefined && l.crrIntercept !== undefined) {
+            await sendStep(encodeLegacyWriteCrr(l.crrSlope, l.crrIntercept), 'Restore Crr');
+            count++;
+          }
+          if (l.totalWeightKg !== undefined) {
+            await sendStep(encodeLegacyWriteTotalWeight(l.totalWeightKg), 'Restore Weight');
+            count++;
+          }
+          if (l.wheelSizeMm !== undefined) {
+            await sendStep(encodeLegacyWriteWheelSize(l.wheelSizeMm), 'Restore Wheel Size');
+            count++;
+          }
+          if (l.servoOffset !== undefined) {
+            await sendStep(encodeLegacyWriteServoOffset(l.servoOffset), 'Restore Servo Offset');
+            count++;
+          }
+          if (l.drag !== undefined) {
+            await sendStep(encodeLegacyWriteDrag(l.drag), 'Restore Drag');
+            count++;
+          }
+          if (l.rr !== undefined) {
+            await sendStep(encodeLegacyWriteRr(l.rr), 'Restore RR');
+            count++;
+          }
+          if (l.gapOffset !== undefined) {
+            await sendStep(encodeLegacyWriteGapOffset(l.gapOffset), 'Restore Gap Offset');
+            count++;
+          }
+          if (l.settingsFlags !== undefined) {
+            await sendStep(
+              encodeLegacyWriteSettings(l.settingsFlags, persist),
+              'Restore Settings Flags',
+            );
+            count++;
+          }
+        } else {
+          throw new Error(
+            `Backup profile (${backup.profile.toUpperCase()}) does not match connected device (${isFec ? 'FE-C' : 'BP'}).`,
+          );
+        }
+
+        if (count === 0) {
+          throw new Error('No applicable settings found in backup file.');
+        }
+
+        setStatusMessage(`Restored ${count} settings group(s). Re-reading to verify…`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(`Restore failed: ${msg}`);
+        setBusy(false);
+        return;
+      }
+
+      setBusy(false);
+      await readAllCalibration();
+    },
+    [readAllCalibration],
+  );
+
   const clearLogs = useCallback(() => setPacketLogs([]), []);
 
   return {
@@ -667,5 +786,6 @@ export function useAntDevice() {
     writeFecSettings,
     writeFecPowerAdjust,
     writeFecUserConfig,
+    restoreSettingsBackup,
   };
 }

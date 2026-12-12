@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatHex } from './ant/framer';
 import {
   AntPage,
@@ -7,6 +7,11 @@ import {
   SERVO_LIMITS,
   SettingsBit,
 } from './ant/irtProtocol';
+import {
+  buildSettingsBackup,
+  formatBackupSummary,
+  parseSettingsBackup,
+} from './ant/settingsBackup';
 import { DfuPackage, parseDfuFile } from './dfu/dfuPackage';
 import {
   DfuProgress,
@@ -72,6 +77,7 @@ export function App() {
 
   // Log filter
   const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt'>('all');
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // BLE DFU firmware update state (bootloader v1.3+ custom Inside Ride UUID)
   const [dfuPackage, setDfuPackage] = useState<DfuPackage | null>(null);
@@ -158,6 +164,55 @@ export function App() {
   }, [ant.fecPowerAdjust]);
 
   const isFec = ant.activeDevice?.deviceType === DeviceType.FEC;
+
+  const hasSettingsToBackup = Boolean(
+    ant.activeDevice &&
+      (isFec
+        ? ant.fecSettings || ant.fecUserConfig || ant.fecPowerAdjust
+        : Object.keys(ant.legacyCal).length > 0),
+  );
+
+  const handleBackupSettings = () => {
+    if (!ant.activeDevice) return;
+    const backup = buildSettingsBackup({
+      deviceId: ant.activeDevice.deviceId,
+      deviceType: ant.activeDevice.deviceType,
+      productInfo: ant.productInfo,
+      manufacturerInfo: ant.manufacturerInfo,
+      fecSettings: ant.fecSettings,
+      fecUserConfig: ant.fecUserConfig,
+      fecPowerAdjust: ant.fecPowerAdjust,
+      legacyCal: ant.legacyCal,
+    });
+    const json = JSON.stringify(backup, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `irt-settings-${ant.activeDevice.deviceId || 'device'}-${dateTag}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRestoreFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const backup = parseSettingsBackup(text);
+      const summary = formatBackupSummary(backup);
+      const ok = window.confirm(
+        `Restore these settings to the connected roller?${persistSettings ? ' (Will persist to flash)' : ' (RAM only — Persist to Flash is unchecked)'}\n\n${summary}`,
+      );
+      if (ok) {
+        await ant.restoreSettingsBackup(backup, persistSettings);
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (restoreInputRef.current) restoreInputRef.current.value = '';
+    }
+  };
 
   const visibleDevices = ant.discovered.filter((d) =>
     showAllDevices
@@ -614,6 +669,29 @@ export function App() {
               >
                 Read All from Device
               </button>
+              <button
+                className="btn sm"
+                onClick={handleBackupSettings}
+                disabled={!hasSettingsToBackup || ant.busy}
+                title="Download current device settings as JSON"
+              >
+                Backup JSON
+              </button>
+              <button
+                className="btn sm"
+                onClick={() => restoreInputRef.current?.click()}
+                disabled={!ant.activeDevice || ant.busy}
+                title="Load and write settings from a JSON backup file"
+              >
+                Restore JSON
+              </button>
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleRestoreFile(e.target.files?.[0] ?? null)}
+              />
             </div>
           </div>
 

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { AntFrameParser, AntMsgId, buildAntFrame } from './framer';
 import {
+  buildSettingsBackup,
+  formatBackupSummary,
+  parseSettingsBackup,
+} from './settingsBackup';
+import {
   AntPage,
   DeviceType,
   LegacySubpage,
@@ -180,5 +185,44 @@ describe('IRT protocol encoders', () => {
     expect(decoded.rr).toBeCloseTo(0.004, 4);
     expect(decoded.servoOffset).toBe(120);
     expect(decoded.settingsFlags).toBe(0x3f);
+  });
+});
+
+describe('Settings JSON backup & restore', () => {
+  it('round-trips FE-C settings backup and formats a readable summary', () => {
+    const backup = buildSettingsBackup({
+      deviceId: 28476,
+      deviceType: DeviceType.FEC,
+      productInfo: { swRevision: '1.15.4', serialNumber: 3954143036 },
+      manufacturerInfo: { hwRevision: 3, manufacturerId: 89, modelNumber: 21064 },
+      fecSettings: { drag: 0.001, rr: 0.004, servoOffset: 141, settingsFlags: 0x3f },
+      fecUserConfig: { userWeightKg: 85, bikeWeightKg: 9 },
+      fecPowerAdjust: {
+        powerMeterId: 0,
+        adjustSeconds: 5,
+        averageSeconds: 5,
+        servoSmoothingSteps: 0,
+        minAdjustSpeedMps: 0,
+      },
+      legacyCal: {},
+    });
+
+    const parsed = parseSettingsBackup(JSON.stringify(backup));
+    expect(parsed.deviceId).toBe(28476);
+    expect(parsed.profile).toBe('fec');
+    expect(parsed.fec?.irtSettings?.servoOffset).toBe(141);
+    expect(parsed.fec?.powerAdjust?.powerMeterId).toBe(0);
+
+    const summary = formatBackupSummary(parsed);
+    expect(summary).toContain('Servo Offset=141');
+    expect(summary).toContain('PM=Auto (0)');
+  });
+
+  it('rejects invalid or empty backup files', () => {
+    expect(() => parseSettingsBackup('not-json')).toThrow();
+    expect(() => parseSettingsBackup(JSON.stringify({ schemaVersion: 2, profile: 'fec' }))).toThrow();
+    expect(() =>
+      parseSettingsBackup(JSON.stringify({ schemaVersion: 1, profile: 'fec', fec: {} })),
+    ).toThrow();
   });
 });
