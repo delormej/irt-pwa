@@ -91,7 +91,8 @@ export async function flashNordicLegacyDfu(
   });
 
   const device = await navigator.bluetooth.requestDevice({
-    filters: [{ services: [DFU_SERVICE_UUID] }],
+    filters: [{ services: [DFU_SERVICE_UUID] }, { namePrefix: 'IRT' }],
+    optionalServices: [DFU_SERVICE_UUID],
   });
 
   const server = await device.gatt?.connect();
