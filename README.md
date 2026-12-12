@@ -1,6 +1,6 @@
 # Inside Ride ANT+ Bench (WebUSB PWA + Python CLI)
 
-**Live App:** [https://jjdelorme.github.io/irt-pwa/](https://jjdelorme.github.io/irt-pwa/)
+**Live App:** [https://delormej.github.io/irt-pwa/](https://delormej.github.io/irt-pwa/)
 
 Cross-platform WebUSB Progressive Web App and companion Python CLI for Inside Ride (IRT) rollers — works on **Linux (Omarchy / Arch)**, **macOS**, **Windows (WinUSB)**, and **Android (USB-C OTG)** in Chrome / Chromium / Edge / Brave.
 
@@ -34,7 +34,7 @@ Open **`http://localhost:5173`** in Chromium/Chrome, click **Connect ANT+ Stick*
 
 ## Running on Android (USB-C OTG)
 
-1. Open **[https://jjdelorme.github.io/irt-pwa/](https://jjdelorme.github.io/irt-pwa/)** in Chrome on Android.
+1. Open **[https://delormej.github.io/irt-pwa/](https://delormej.github.io/irt-pwa/)** in Chrome on Android.
 2. Tap **Add to Home Screen** to install as a standalone PWA.
 3. Plug in your ANT+ USB stick via a USB-C OTG adapter and tap **Connect ANT+ Stick**.
 
