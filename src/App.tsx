@@ -7,6 +7,12 @@ import {
   SERVO_LIMITS,
   SettingsBit,
 } from './ant/irtProtocol';
+import { DfuPackage, parseDfuFile } from './dfu/dfuPackage';
+import {
+  DfuProgress,
+  flashNordicLegacyDfu,
+  isWebBluetoothSupported,
+} from './dfu/nordicLegacyDfu';
 import { RideView } from './components/RideView';
 import { useAntDevice } from './hooks/useAntDevice';
 
@@ -66,6 +72,43 @@ export function App() {
 
   // Log filter
   const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt'>('all');
+
+  // BLE DFU firmware update state (bootloader v1.3+ custom Inside Ride UUID)
+  const [dfuPackage, setDfuPackage] = useState<DfuPackage | null>(null);
+  const [dfuFlashing, setDfuFlashing] = useState(false);
+  const [dfuProgress, setDfuProgress] = useState<DfuProgress | null>(null);
+  const [dfuError, setDfuError] = useState<string | null>(null);
+  const webBleSupported = isWebBluetoothSupported();
+
+  const handleDfuFileChange = async (file: File | null) => {
+    setDfuError(null);
+    setDfuProgress(null);
+    if (!file) {
+      setDfuPackage(null);
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const parsed = parseDfuFile(file.name, buf);
+      setDfuPackage(parsed);
+    } catch (err) {
+      setDfuPackage(null);
+      setDfuError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleFlashDfu = async () => {
+    if (!dfuPackage) return;
+    setDfuError(null);
+    setDfuFlashing(true);
+    try {
+      await flashNordicLegacyDfu(dfuPackage, setDfuProgress);
+    } catch (err) {
+      setDfuError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDfuFlashing(false);
+    }
+  };
 
   // Sync calibration inputs when device responds
   useEffect(() => {
@@ -1047,10 +1090,79 @@ export function App() {
           )}
         </section>
 
+        {/* Firmware Update (BLE DFU — Bootloader v1.3+) */}
+        <section className="card span-2">
+          <div className="card-header">
+            <h2>4. Firmware Update (BLE DFU · Bootloader v1.3+)</h2>
+            <span className={`pill ${webBleSupported ? 'ok' : 'warn'}`}>
+              {webBleSupported ? 'Web Bluetooth Ready' : 'Web Bluetooth Unavailable'}
+            </span>
+          </div>
+
+          {!webBleSupported && (
+            <div className="banner error">
+              Web Bluetooth is disabled in this browser. On Linux Chromium, enable{' '}
+              <code>chrome://flags/#enable-web-bluetooth</code> and restart (on Android Chrome it
+              works out of the box).
+            </div>
+          )}
+
+          {dfuError && <div className="banner error">{dfuError}</div>}
+
+          <div className="row">
+            <input
+              type="file"
+              accept=".zip,.bin"
+              disabled={dfuFlashing}
+              onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
+            />
+            <button
+              className="btn danger sm"
+              disabled={!ant.activeDevice || ant.busy || dfuFlashing}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Reboot the roller into BLE DFU bootloader mode? (ANT+ will disconnect while in DFU mode.)',
+                  )
+                ) {
+                  void ant.enterDfu();
+                }
+              }}
+            >
+              1. Reboot to DFU (ANT+)
+            </button>
+            <button
+              className="btn primary sm"
+              disabled={!dfuPackage || !webBleSupported || dfuFlashing}
+              onClick={() => void handleFlashDfu()}
+            >
+              {dfuFlashing ? 'Flashing…' : '2. Connect BLE & Flash'}
+            </button>
+          </div>
+
+          {dfuPackage && (
+            <div className="muted">
+              Loaded <strong>{dfuPackage.fileName}</strong> ({dfuPackage.source.toUpperCase()}) ·{' '}
+              Firmware: <code>{dfuPackage.firmware.length.toLocaleString()} bytes</code> · Init
+              packet: <code>{dfuPackage.initPacket.length} bytes</code> · CRC16:{' '}
+              <code>0x{dfuPackage.crc16.toString(16).toUpperCase().padStart(4, '0')}</code>
+            </div>
+          )}
+
+          {dfuProgress && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${dfuProgress.percent}%` }} />
+              </div>
+              <div className="muted">{dfuProgress.message}</div>
+            </div>
+          )}
+        </section>
+
         {/* Raw Packet Inspector */}
         <section className="card span-2">
           <div className="card-header">
-            <h2>4. Raw ANT+ Packet Log</h2>
+            <h2>5. Raw ANT+ Packet Log</h2>
             <div className="row">
               <select
                 value={logFilter}

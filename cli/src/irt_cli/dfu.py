@@ -12,9 +12,20 @@ from typing import Callable
 
 from bleak import BleakClient, BleakScanner
 
-DFU_SERVICE_UUID = "00001530-1212-efde-1523-785feabcd123"
-DFU_CONTROL_POINT_UUID = "00001531-1212-efde-1523-785feabcd123"
-DFU_PACKET_UUID = "00001532-1212-efde-1523-785feabcd123"
+# Inside Ride custom DFU UUIDs (bootloader v1.3+, Web Bluetooth compatible)
+IRT_DFU_SERVICE_UUID = "00001530-6972-4d30-a1b2-496e73696465"
+IRT_DFU_CONTROL_POINT_UUID = "00001531-6972-4d30-a1b2-496e73696465"
+IRT_DFU_PACKET_UUID = "00001532-6972-4d30-a1b2-496e73696465"
+
+# Legacy Nordic DFU UUIDs (bootloader <= v1.2)
+LEGACY_DFU_SERVICE_UUID = "00001530-1212-efde-1523-785feabcd123"
+LEGACY_DFU_CONTROL_POINT_UUID = "00001531-1212-efde-1523-785feabcd123"
+LEGACY_DFU_PACKET_UUID = "00001532-1212-efde-1523-785feabcd123"
+
+DFU_UUID_SETS = [
+    (IRT_DFU_SERVICE_UUID, IRT_DFU_CONTROL_POINT_UUID, IRT_DFU_PACKET_UUID),
+    (LEGACY_DFU_SERVICE_UUID, LEGACY_DFU_CONTROL_POINT_UUID, LEGACY_DFU_PACKET_UUID),
+]
 
 OP_START_DFU = 0x01
 OP_INIT_PARAMS = 0x02
@@ -101,16 +112,17 @@ def load_dfu_package(path: str | Path) -> DfuPackage:
 
 
 async def find_dfu_device(address: str | None = None, timeout: float = 8.0) -> tuple[str, str]:
-    """Scan BLE for a device advertising Nordic Legacy DFU service 0x1530."""
+    """Scan BLE for a device advertising Inside Ride (v1.3+) or legacy Nordic DFU service."""
+    known_services = {IRT_DFU_SERVICE_UUID, LEGACY_DFU_SERVICE_UUID}
     devs = await BleakScanner.discover(timeout=timeout, return_adv=True)
     for addr, (dev, adv) in devs.items():
         if address and addr.lower() != address.lower():
             continue
-        uuids = [u.lower() for u in (adv.service_uuids or [])]
-        if DFU_SERVICE_UUID in uuids or (dev.name and "dfu" in dev.name.lower()):
+        uuids = {u.lower() for u in (adv.service_uuids or [])}
+        if (uuids & known_services) or (dev.name and "dfu" in dev.name.lower()):
             return addr, dev.name or "DFU Target"
     raise RuntimeError(
-        "No Nordic Legacy BLE DFU device found (service 0x1530). "
+        "No BLE DFU device found (IRT v1.3+ or legacy Nordic 0x1530). "
         "Make sure the roller is in DFU mode."
     )
 
@@ -155,34 +167,44 @@ async def flash_dfu(
                 return
 
     async with BleakClient(target_addr, timeout=15.0) as client:
-        await client.start_notify(DFU_CONTROL_POINT_UUID, _on_notify)
+        service_uuids = {s.uuid.lower() for s in client.services}
+        ctrl_uuid: str | None = None
+        pkt_uuid: str | None = None
+        for svc_u, c_u, p_u in DFU_UUID_SETS:
+            if svc_u in service_uuids:
+                ctrl_uuid, pkt_uuid = c_u, p_u
+                break
+        if not ctrl_uuid or not pkt_uuid:
+            raise RuntimeError(f"DFU service not found on {target_addr} (services: {service_uuids})")
+
+        await client.start_notify(ctrl_uuid, _on_notify)
 
         # 1. Start DFU (Application) + 12-byte image sizes [SD=0, BL=0, App=len]
         log("1/5 Starting DFU & erasing application flash...")
         await client.write_gatt_char(
-            DFU_CONTROL_POINT_UUID, bytes([OP_START_DFU, IMAGE_TYPE_APPLICATION]), response=True
+            ctrl_uuid, bytes([OP_START_DFU, IMAGE_TYPE_APPLICATION]), response=True
         )
         size_payload = struct.pack("<III", 0, 0, len(pkg.firmware))
-        await client.write_gatt_char(DFU_PACKET_UUID, size_payload, response=False)
+        await client.write_gatt_char(pkt_uuid, size_payload, response=False)
         await wait_response(OP_START_DFU, wait_timeout=20.0)
 
         # 2. Send Init Packet (.dat)
         log("2/5 Sending init packet...")
         await client.write_gatt_char(
-            DFU_CONTROL_POINT_UUID, bytes([OP_INIT_PARAMS, 0x00]), response=True
+            ctrl_uuid, bytes([OP_INIT_PARAMS, 0x00]), response=True
         )
         for off in range(0, len(pkg.init_packet), CHUNK_SIZE):
             await client.write_gatt_char(
-                DFU_PACKET_UUID, pkg.init_packet[off : off + CHUNK_SIZE], response=False
+                pkt_uuid, pkg.init_packet[off : off + CHUNK_SIZE], response=False
             )
         await client.write_gatt_char(
-            DFU_CONTROL_POINT_UUID, bytes([OP_INIT_PARAMS, 0x01]), response=True
+            ctrl_uuid, bytes([OP_INIT_PARAMS, 0x01]), response=True
         )
         await wait_response(OP_INIT_PARAMS)
 
         # 3. Enable Packet Receipt Notifications
         await client.write_gatt_char(
-            DFU_CONTROL_POINT_UUID,
+            ctrl_uuid,
             struct.pack("<BH", OP_PKT_RCPT_NOTIF_REQ, PRN_INTERVAL),
             response=True,
         )
@@ -190,7 +212,7 @@ async def flash_dfu(
         # 4. Stream firmware image
         log("3/5 Uploading firmware image...")
         await client.write_gatt_char(
-            DFU_CONTROL_POINT_UUID, bytes([OP_RECEIVE_IMAGE]), response=True
+            ctrl_uuid, bytes([OP_RECEIVE_IMAGE]), response=True
         )
         total = len(pkg.firmware)
         pkts_since_prn = 0
@@ -198,7 +220,7 @@ async def flash_dfu(
 
         for off in range(0, total, CHUNK_SIZE):
             chunk = pkg.firmware[off : min(off + CHUNK_SIZE, total)]
-            await client.write_gatt_char(DFU_PACKET_UUID, chunk, response=False)
+            await client.write_gatt_char(pkt_uuid, chunk, response=False)
             pkts_since_prn += 1
             sent = min(off + CHUNK_SIZE, total)
 
@@ -218,13 +240,13 @@ async def flash_dfu(
 
         # 5. Validate & Activate
         log("4/5 Validating firmware...")
-        await client.write_gatt_char(DFU_CONTROL_POINT_UUID, bytes([OP_VALIDATE]), response=True)
+        await client.write_gatt_char(ctrl_uuid, bytes([OP_VALIDATE]), response=True)
         await wait_response(OP_VALIDATE)
 
         log("5/5 Activating firmware & rebooting roller...")
         try:
             await client.write_gatt_char(
-                DFU_CONTROL_POINT_UUID, bytes([OP_ACTIVATE_RESET]), response=True
+                ctrl_uuid, bytes([OP_ACTIVATE_RESET]), response=True
             )
         except Exception:
             # Expected: bootloader reboots immediately upon activation

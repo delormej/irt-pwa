@@ -38,32 +38,25 @@ Open **`http://localhost:5173`** in Chromium/Chrome, click **Connect ANT+ Stick*
 2. Tap **Add to Home Screen** to install as a standalone PWA.
 3. Plug in your ANT+ USB stick via a USB-C OTG adapter and tap **Connect ANT+ Stick**.
 
-## Flashing Firmware (Nordic Legacy BLE DFU)
+## Flashing Firmware (BLE DFU)
 
-### Why firmware flashing uses the CLI instead of the browser
-Inside Ride nRF51 rollers use the **Nordic SDK 7.x Legacy BLE DFU** bootloader (service UUID `00001530-1212-efde-1523-785feabcd123`). Because this older bootloader does not require cryptographic firmware signatures, the Web Bluetooth specification **permanently blocklists `00001530-1212-efde-1523-785feabcd123`** in Chrome/Chromium's hardcoded GATT security blocklist so websites cannot silently flash or brick nearby nRF51 devices. No browser-side JavaScript can bypass that blocklist.
+### Browser DFU (Bootloader v1.3+ — Recommended)
+Bootloader **v1.3+** uses a custom Inside Ride DFU base UUID (`0000xxxx-6972-4d30-a1b2-496e73696465`, service `00001530-6972-4d30-a1b2-496e73696465`) instead of Nordic's legacy base UUID (`00001530-1212-efde-1523-785feabcd123`, which Chrome's Web Bluetooth GATT blocklist blocks).
 
-The companion Python CLI (`bleak`) talks directly to Linux's BlueZ stack outside the browser — and **nRF Connect / nRF DFU** talks directly to Android's native Bluetooth stack — so neither is subject to Chrome's blocklist.
+With bootloader v1.3+, you can flash directly from **Section 4** of the PWA on both **Desktop Chrome/Chromium** and **Android Chrome**:
+1. Pick a DFU `.zip` or raw `.bin` file.
+2. Click **1. Reboot to DFU (ANT+)** (or skip if already in DFU mode).
+3. Click **2. Connect BLE & Flash**, select **`IRT DFU`** in the Bluetooth picker, and wait for 100% + reboot.
 
-### Option A — Linux (one-command CLI flash)
-Make sure no browser tab currently has the ANT+ USB stick open if using `--reboot`, then run:
+### Legacy Bootloader (≤ v1.2) — Python CLI or nRF Connect
+Units still running older bootloaders (`00001530-1212-efde-1523-785feabcd123`) are blocked by Chrome's Web Bluetooth GATT blocklist. Use either:
 
-```bash
-cd cli
-uv sync
-
-# Reboot the roller into DFU mode over ANT+ and immediately flash over BLE:
-uv run irt dfu --reboot /path/to/IRT_V2_REV_A1_C_1_15_4.zip
-
-# Or if the roller is already in DFU mode:
-uv run irt dfu /path/to/IRT_V2_REV_A1_C_1_15_4.zip
-```
-
-The CLI auto-discovers `IRT DFU` (`0x1530`) via BlueZ, erases flash, sends the init packet, streams the firmware with progress, validates, and reboots the roller (~35–40s for a 50 KB image).
-
-### Option B — Android (nRF Connect / nRF DFU)
-1. Put the roller into DFU mode (e.g. via `uv run irt dfu --reboot` or a button hold if supported by your unit).
-2. Open **nRF Connect for Mobile** (or **nRF Device Firmware Update**) from the Play Store, connect to **`IRT DFU`**, select your `.zip` firmware package, and tap **Start**.
+- **Linux CLI (`cli/`, auto-detects both v1.3+ and legacy UUIDs):**
+  ```bash
+  cd cli && uv sync
+  uv run irt dfu --reboot /path/to/IRT_V2_REV_A1_C_1_15_4.zip
+  ```
+- **Android:** Put the roller in DFU mode, then flash the `.zip` with **nRF Connect for Mobile** (or **nRF Device Firmware Update**).
 
 ## Tests & Production Build
 
