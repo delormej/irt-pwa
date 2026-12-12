@@ -385,17 +385,6 @@ export function App() {
               >
                 Blink LED
               </button>
-              <button
-                className="btn danger sm"
-                onClick={() => {
-                  if (window.confirm('Put roller into DFU (firmware update) mode?')) {
-                    void ant.enterDfu();
-                  }
-                }}
-                disabled={!ant.activeDevice || ant.busy}
-              >
-                DFU Mode
-              </button>
             </div>
           </div>
 
