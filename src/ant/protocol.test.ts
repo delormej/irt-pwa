@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest';
+import { AntFrameParser, AntMsgId, buildAntFrame } from './framer';
+import {
+  AntPage,
+  DeviceType,
+  LegacySubpage,
+  SettingsBit,
+  decodeBatteryStatus,
+  decodeFecIrtSettings,
+  decodeIrtExtraInfo,
+  decodeLegacyGetSetSubpage,
+  decodeProductInfo,
+  decodeTrainerTelemetry,
+  encodeBasicResistance,
+  encodeBlinkLed,
+  encodeFecWriteIrtSettings,
+  encodeLegacyRequestSubpage,
+  encodeLegacyWriteCrr,
+  encodeLegacyWriteDrag,
+  encodeLegacyWriteGapOffset,
+  encodeLegacyWriteRr,
+  encodeLegacyWriteServoOffset,
+  encodeLegacyWriteSettings,
+  encodeLegacyWriteTotalWeight,
+  encodeLegacyWriteWheelSize,
+  encodeSetServoPosition,
+  encodeTargetPower,
+  encodeTrackResistance,
+} from './irtProtocol';
+
+describe('ANT serial framer', () => {
+  it('builds and parses frames across split chunks', () => {
+    const f1 = buildAntFrame(AntMsgId.RESET_SYSTEM, [0x00]);
+    const f2 = buildAntFrame(AntMsgId.BROADCAST_DATA, [0, 0x24, 0xd0, 0x07, 0, 0x40, 0, 0, 0x15]);
+    const combined = new Uint8Array([...f1, ...f2]);
+
+    const parser = new AntFrameParser();
+    const firstHalf = parser.push(combined.slice(0, 6));
+    const secondHalf = parser.push(combined.slice(6));
+    const all = [...firstHalf, ...secondHalf];
+
+    expect(all).toHaveLength(2);
+    expect(all[0].msgId).toBe(AntMsgId.RESET_SYSTEM);
+    expect(all[1].msgId).toBe(AntMsgId.BROADCAST_DATA);
+    expect(Array.from(all[1].payload)).toEqual([0, 0x24, 0xd0, 0x07, 0, 0x40, 0, 0, 0x15]);
+  });
+
+  it('recovers from leading garbage bytes and bad checksums', () => {
+    const valid = buildAntFrame(AntMsgId.STARTUP, [0x00]);
+    const noisy = new Uint8Array([0x11, 0x22, 0xa4, 0x01, 0x6f, 0x00, 0x00, ...valid]);
+    const parser = new AntFrameParser();
+    const parsed = parser.push(noisy);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].msgId).toBe(AntMsgId.STARTUP);
+  });
+});
+
+describe('IRT protocol decoders (verified against live device 10310 packets)', () => {
+  it('decodes legacy 0x24 extra info packet', () => {
+    const info = decodeIrtExtraInfo([0x24, 0xd0, 0x07, 0x00, 0x40, 0x00, 0x00, 0x15]);
+    expect(info.servoPosition).toBe(2000);
+    expect(info.resistanceMode).toBe(1);
+    expect(info.temperature).toBe(21);
+    expect(info.powerMeterConnected).toBe(false);
+  });
+
+  it('decodes FE-C 0xF1 extra info packet', () => {
+    const info = decodeIrtExtraInfo([0xf1, 0xf4, 0x06, 0xfa, 0x80, 0x01, 0x04, 0xa0]);
+    expect(info.servoPosition).toBe(1780);
+    expect(info.target).toBe(250);
+    expect(info.resistanceMode).toBe(2);
+    expect(info.flywheelRevs).toBe(1025);
+    expect(info.temperature).toBe(32);
+    expect(info.powerMeterConnected).toBe(true);
+  });
+
+  it('decodes product info (firmware 0.8.60, serial 0x3B152846)', () => {
+    const prod = decodeProductInfo([0x51, 0xff, 0x3c, 0x08, 0x46, 0x28, 0x15, 0x3b]);
+    expect(prod.swRevision).toBe('0.8.60');
+    expect(prod.serialNumber).toBe(0x3b152846);
+  });
+
+  it('decodes legacy 0x02 subpages (Crr, Weight, WheelSize, ServoOffset, Drag, RR, GapOffset)', () => {
+    expect(decodeLegacyGetSetSubpage([0x02, 0x10, 0x27, 0x0b, 0xeb, 0x31, 0, 0])).toEqual({
+      crrSlope: 2855,
+      crrIntercept: 12779,
+    });
+    expect(decodeLegacyGetSetSubpage([0x02, 0x12, 0x81, 0x21, 0, 0, 0, 0])).toEqual({
+      totalWeightKg: 85.77,
+    });
+    expect(decodeLegacyGetSetSubpage([0x02, 0x13, 0x30, 0x08, 0, 0, 0, 0])).toEqual({
+      wheelSizeMm: 2096,
+    });
+    // Signed negative ServoOffset (-50 = 0xFFCE)
+    expect(decodeLegacyGetSetSubpage(encodeLegacyWriteServoOffset(-50))).toEqual({
+      servoOffset: -50,
+    });
+    // Float32 LE Drag & RR round-trip
+    const dragDecoded = decodeLegacyGetSetSubpage(encodeLegacyWriteDrag(0.00125));
+    expect(dragDecoded.drag).toBeCloseTo(0.00125, 6);
+    const rrDecoded = decodeLegacyGetSetSubpage(encodeLegacyWriteRr(0.0045));
+    expect(rrDecoded.rr).toBeCloseTo(0.0045, 6);
+    // Signed GapOffset round-trip
+    const gapDecoded = decodeLegacyGetSetSubpage(encodeLegacyWriteGapOffset(-1.25));
+    expect(gapDecoded.gapOffset).toBeCloseTo(-1.25, 2);
+  });
+
+  it('decodes battery status and FE-C / BP trainer telemetry', () => {
+    const batt = decodeBatteryStatus([0x52, 0xff, 0xff, 0x10, 0x00, 0x00, 0x80, 0x23]);
+    expect(batt.voltage).toBeCloseTo(3.5, 2);
+    expect(batt.statusLabel).toBe('Good');
+    expect(
+      decodeTrainerTelemetry([0x19, 1, 80, 0, 0, 0x04, 0x01, 0x30], DeviceType.FEC),
+    ).toEqual({ instantPowerW: 260 });
+    expect(
+      decodeTrainerTelemetry([0x10, 1, 0xff, 0xff, 0, 0, 0xc8, 0x00], DeviceType.BIKE_POWER),
+    ).toEqual({ instantPowerW: 200 });
+  });
+});
+
+describe('IRT protocol encoders', () => {
+  it('encodes servo move, blink, resistance, and target power', () => {
+    expect(Array.from(encodeSetServoPosition(1780))).toEqual([
+      0xf0, 0x61, 0xff, 0xf4, 0x06, 0xff, 0xff, 0xff,
+    ]);
+    expect(Array.from(encodeBlinkLed())).toEqual([
+      0xf0, 0x66, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ]);
+    expect(Array.from(encodeBasicResistance(50))).toEqual([
+      0x30, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 100,
+    ]);
+    expect(Array.from(encodeTargetPower(200))).toEqual([
+      0x31, 0xff, 0xff, 0xff, 0xff, 0xff, 0x20, 0x03,
+    ]);
+    // Grade +3.0% -> 20300 (0x4F4C), default crr 0.004 -> 80 (0x50)
+    expect(Array.from(encodeTrackResistance(3.0))).toEqual([
+      0x33, 0xff, 0xff, 0xff, 0xff, 0x4c, 0x4f, 0x50,
+    ]);
+  });
+
+  it('encodes legacy GetSet read & write commands', () => {
+    expect(Array.from(encodeLegacyRequestSubpage(LegacySubpage.CRR))).toEqual([
+      0x46, 0xff, 0xff, 16, 0xff, 0x02, 0x02, 0x01,
+    ]);
+    expect(Array.from(encodeLegacyWriteCrr(2855, 12779))).toEqual([
+      0x02, 0x10, 0x27, 0x0b, 0xeb, 0x31, 0x00, 0x00,
+    ]);
+    expect(
+      Array.from(
+        encodeLegacyWriteSettings(
+          SettingsBit.ANT_BIKE_POWER_ENABLED | SettingsBit.ANT_EXTRA_INFO_ENABLED,
+          true,
+        ),
+      ),
+    ).toEqual([0x02, 0x11, 0x28, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    expect(Array.from(encodeLegacyWriteTotalWeight(85.77))).toEqual([
+      0x02, 0x12, 0x81, 0x21, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    expect(Array.from(encodeLegacyWriteWheelSize(2096))).toEqual([
+      0x02, 0x13, 0x30, 0x08, 0x00, 0x00, 0x00, 0x00,
+    ]);
+  });
+
+  it('encodes and decodes FE-C IRT settings (page 0xF2) with persist bit', () => {
+    const encoded = encodeFecWriteIrtSettings({
+      drag: 0.001,
+      rr: 0.004,
+      servoOffset: 120,
+      settingsFlags: 0x3f,
+      persist: true,
+    });
+    expect(encoded[0]).toBe(AntPage.IRT_SETTINGS);
+    expect(encoded[6] & 0x80).toBe(0x80);
+    const decoded = decodeFecIrtSettings(encoded);
+    expect(decoded.drag).toBeCloseTo(0.001, 6);
+    expect(decoded.rr).toBeCloseTo(0.004, 4);
+    expect(decoded.servoOffset).toBe(120);
+    expect(decoded.settingsFlags).toBe(0x3f);
+  });
+});

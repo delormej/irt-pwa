@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/ant/framer.ts","./src/ant/irtProtocol.ts","./src/ant/protocol.test.ts","./src/ant/webusbAnt.ts","./src/dfu/dfu.test.ts","./src/dfu/dfuPackage.ts","./src/dfu/nordicLegacyDfu.ts","./src/hooks/useAntDevice.ts"],"version":"5.9.3"}
