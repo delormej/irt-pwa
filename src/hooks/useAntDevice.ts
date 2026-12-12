@@ -359,6 +359,23 @@ export function useAntDevice() {
     setStatusMessage('Scan stopped.');
   }, []);
 
+  const disconnectDevice = useCallback(async () => {
+    const stick = stickRef.current;
+    if (!stick) return;
+    setBusy(true);
+    try {
+      await stick.closeChannel();
+      setActiveDevice(null);
+      setExtraInfo(null);
+      latestExtraRef.current = null;
+      latestTelemetryRef.current = {};
+      setTelemetry({});
+      setStatusMessage('Disconnected from roller. Ready to scan or connect.');
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   const connectDevice = useCallback(async (deviceId: number, deviceType: number) => {
     const stick = stickRef.current;
     if (!stick) return;
@@ -631,6 +648,7 @@ export function useAntDevice() {
     startScan,
     stopScan,
     connectDevice,
+    disconnectDevice,
     moveServo,
     blinkLed,
     enterDfu,

@@ -328,23 +328,49 @@ export function App() {
                   : 'Click Scan to discover nearby rollers, or connect manually below.'}
               </div>
             ) : (
-              visibleDevices.map((d) => (
-                <div className="device-item" key={`${d.deviceId}-${d.deviceType}`}>
-                  <div>
-                    <strong>ID {d.deviceId}</strong>{' '}
-                    <span className="muted">
-                      {DEVICE_TYPE_LABELS[d.deviceType] ?? `0x${d.deviceType.toString(16)}`}
-                    </span>
-                  </div>
-                  <button
-                    className="btn primary sm"
-                    onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
-                    disabled={ant.busy}
+              visibleDevices.map((d) => {
+                const isConnected =
+                  ant.activeDevice?.deviceId === d.deviceId &&
+                  ant.activeDevice?.deviceType === d.deviceType;
+                return (
+                  <div
+                    className="device-item"
+                    key={`${d.deviceId}-${d.deviceType}`}
+                    style={
+                      isConnected
+                        ? { borderColor: 'rgba(34, 197, 94, 0.5)', opacity: 0.85 }
+                        : undefined
+                    }
                   >
-                    Connect
-                  </button>
-                </div>
-              ))
+                    <div>
+                      <strong>ID {d.deviceId}</strong>{' '}
+                      <span className="muted">
+                        {DEVICE_TYPE_LABELS[d.deviceType] ?? `0x${d.deviceType.toString(16)}`}
+                      </span>
+                    </div>
+                    {isConnected ? (
+                      <div className="row">
+                        <span className="pill ok">Connected</span>
+                        <button
+                          className="btn sm"
+                          onClick={() => void ant.disconnectDevice()}
+                          disabled={ant.busy}
+                        >
+                          Disconnect
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="btn primary sm"
+                        onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                        disabled={ant.busy}
+                      >
+                        Connect
+                      </button>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
 
