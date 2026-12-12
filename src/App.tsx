@@ -8,11 +8,6 @@ import {
   SettingsBit,
 } from './ant/irtProtocol';
 import { DfuPackage, parseDfuFile } from './dfu/dfuPackage';
-import {
-  DfuProgress,
-  flashNordicLegacyDfu,
-  isWebBluetoothSupported,
-} from './dfu/nordicLegacyDfu';
 import { RideView } from './components/RideView';
 import { useAntDevice } from './hooks/useAntDevice';
 
@@ -73,16 +68,12 @@ export function App() {
   // Log filter
   const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt'>('all');
 
-  // BLE DFU firmware update state
+  // BLE DFU package inspector state
   const [dfuPackage, setDfuPackage] = useState<DfuPackage | null>(null);
-  const [dfuFlashing, setDfuFlashing] = useState(false);
-  const [dfuProgress, setDfuProgress] = useState<DfuProgress | null>(null);
   const [dfuError, setDfuError] = useState<string | null>(null);
-  const webBleSupported = isWebBluetoothSupported();
 
   const handleDfuFileChange = async (file: File | null) => {
     setDfuError(null);
-    setDfuProgress(null);
     if (!file) {
       setDfuPackage(null);
       return;
@@ -94,19 +85,6 @@ export function App() {
     } catch (err) {
       setDfuPackage(null);
       setDfuError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleFlashDfu = async () => {
-    if (!dfuPackage) return;
-    setDfuError(null);
-    setDfuFlashing(true);
-    try {
-      await flashNordicLegacyDfu(dfuPackage, setDfuProgress);
-    } catch (err) {
-      setDfuError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDfuFlashing(false);
     }
   };
 
@@ -1094,31 +1072,23 @@ export function App() {
         <section className="card span-2">
           <div className="card-header">
             <h2>4. Firmware Update (Nordic Legacy BLE DFU)</h2>
-            <span className={`pill ${webBleSupported ? 'ok' : 'warn'}`}>
-              {webBleSupported ? 'Web Bluetooth Ready' : 'Web Bluetooth Unavailable'}
-            </span>
+            <span className="pill warn">Use CLI (Linux) or nRF Connect (Android) to Flash</span>
           </div>
 
-          {!webBleSupported && (
-            <div className="banner error">
-              Web Bluetooth is disabled in this browser. On Linux Chromium, enable{' '}
-              <code>chrome://flags/#enable-web-bluetooth</code> and restart (on Android Chrome it
-              works out of the box).
-            </div>
-          )}
+          <div className="banner">
+            Chrome&apos;s Web Bluetooth security blocklist blocks Nordic Legacy DFU (
+            <code>0x1530</code>) in the browser. Use <strong>Reboot to DFU (ANT+)</strong> below,
+            then flash your <code>.zip</code> with{' '}
+            <code>uv run irt dfu &lt;firmware.zip&gt;</code> on Linux (in <code>cli/</code>) or{' '}
+            <strong>nRF Connect / nRF DFU</strong> on Android.
+          </div>
 
           {dfuError && <div className="banner error">{dfuError}</div>}
 
           <div className="row">
-            <input
-              type="file"
-              accept=".zip,.bin"
-              disabled={dfuFlashing}
-              onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
-            />
             <button
               className="btn danger sm"
-              disabled={!ant.activeDevice || ant.busy || dfuFlashing}
+              disabled={!ant.activeDevice || ant.busy}
               onClick={() => {
                 if (
                   window.confirm(
@@ -1129,32 +1099,22 @@ export function App() {
                 }
               }}
             >
-              1. Reboot to DFU (ANT+)
+              1. Reboot Roller to DFU (ANT+)
             </button>
-            <button
-              className="btn primary sm"
-              disabled={!dfuPackage || !webBleSupported || dfuFlashing}
-              onClick={() => void handleFlashDfu()}
-            >
-              {dfuFlashing ? 'Flashing…' : '2. Connect BLE & Flash'}
-            </button>
+            <input
+              type="file"
+              accept=".zip,.bin"
+              onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
+              title="Optional: inspect a DFU .zip or .bin package"
+            />
           </div>
 
           {dfuPackage && (
             <div className="muted">
-              Loaded <strong>{dfuPackage.fileName}</strong> ({dfuPackage.source.toUpperCase()}) ·{' '}
+              Verified <strong>{dfuPackage.fileName}</strong> ({dfuPackage.source.toUpperCase()}) ·{' '}
               Firmware: <code>{dfuPackage.firmware.length.toLocaleString()} bytes</code> · Init
               packet: <code>{dfuPackage.initPacket.length} bytes</code> · CRC16:{' '}
               <code>0x{dfuPackage.crc16.toString(16).toUpperCase().padStart(4, '0')}</code>
-            </div>
-          )}
-
-          {dfuProgress && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div className="progress-track">
-                <div className="progress-fill" style={{ width: `${dfuProgress.percent}%` }} />
-              </div>
-              <div className="muted">{dfuProgress.message}</div>
             </div>
           )}
         </section>
