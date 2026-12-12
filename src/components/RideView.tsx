@@ -29,6 +29,13 @@ interface RideViewProps {
   telemetry: TrainerTelemetry;
   rideSamples: RideSample[];
   rideStats: RideStats;
+  trainerMode: 'servo' | 'erg' | 'resistance' | 'grade';
+  ergWatts: number;
+  gradePct: number;
+  basicPct: number;
+  onErgWattsChange: (watts: number) => void;
+  onGradePctChange: (grade: number) => void;
+  onBasicPctChange: (pct: number) => void;
   onResetRide: () => void;
   onSetTargetPower: (watts: number) => Promise<void>;
   onSetTrackResistance: (gradePct: number) => Promise<void>;
@@ -43,6 +50,13 @@ export function RideView({
   telemetry,
   rideSamples,
   rideStats,
+  trainerMode,
+  ergWatts,
+  gradePct,
+  basicPct,
+  onErgWattsChange,
+  onGradePctChange,
+  onBasicPctChange,
   onResetRide,
   onSetTargetPower,
   onSetTrackResistance,
@@ -52,9 +66,6 @@ export function RideView({
   const [avgWindow, setAvgWindow] = useState<3 | 10 | 30>(3);
   const [showSpeed, setShowSpeed] = useState(true);
   const [showServo, setShowServo] = useState(true);
-  const [ergWatts, setErgWatts] = useState(200);
-  const [gradePct, setGradePct] = useState(2.0);
-  const [basicPct, setBasicPct] = useState(25);
 
   const isFec = activeDevice?.deviceType === DeviceType.FEC;
   const speedMph = telemetry.speedMps !== undefined ? telemetry.speedMps * MPS_TO_MPH : null;
@@ -198,14 +209,16 @@ export function RideView({
           {isFec && (
             <>
               <div className="field">
-                <label>ERG Target Power (Watts)</label>
+                <label>
+                  ERG Target Power (Watts){trainerMode === 'erg' ? ' · Active' : ''}
+                </label>
                 <div className="row">
                   <button
                     className="btn sm"
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Math.max(0, ergWatts - 10);
-                      setErgWatts(next);
+                      onErgWattsChange(next);
                       void onSetTargetPower(next);
                     }}
                   >
@@ -217,7 +230,7 @@ export function RideView({
                     max={2000}
                     step={5}
                     value={ergWatts}
-                    onChange={(e) => setErgWatts(Number(e.target.value))}
+                    onChange={(e) => onErgWattsChange(Number(e.target.value))}
                     style={{ width: 90 }}
                   />
                   <button
@@ -225,14 +238,14 @@ export function RideView({
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Math.min(2000, ergWatts + 10);
-                      setErgWatts(next);
+                      onErgWattsChange(next);
                       void onSetTargetPower(next);
                     }}
                   >
                     +10W
                   </button>
                   <button
-                    className="btn primary sm"
+                    className={`btn sm ${trainerMode === 'erg' ? 'primary' : ''}`}
                     disabled={!activeDevice || busy}
                     onClick={() => void onSetTargetPower(ergWatts)}
                   >
@@ -242,14 +255,14 @@ export function RideView({
               </div>
 
               <div className="field">
-                <label>Sim Grade (%)</label>
+                <label>Sim Grade (%){trainerMode === 'grade' ? ' · Active' : ''}</label>
                 <div className="row">
                   <button
                     className="btn sm"
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Number((gradePct - 1).toFixed(1));
-                      setGradePct(next);
+                      onGradePctChange(next);
                       void onSetTrackResistance(next);
                     }}
                   >
@@ -261,7 +274,7 @@ export function RideView({
                     max={25}
                     step={0.5}
                     value={gradePct}
-                    onChange={(e) => setGradePct(Number(e.target.value))}
+                    onChange={(e) => onGradePctChange(Number(e.target.value))}
                     style={{ width: 85 }}
                   />
                   <button
@@ -269,14 +282,14 @@ export function RideView({
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Number((gradePct + 1).toFixed(1));
-                      setGradePct(next);
+                      onGradePctChange(next);
                       void onSetTrackResistance(next);
                     }}
                   >
                     +1%
                   </button>
                   <button
-                    className="btn primary sm"
+                    className={`btn sm ${trainerMode === 'grade' ? 'primary' : ''}`}
                     disabled={!activeDevice || busy}
                     onClick={() => void onSetTrackResistance(gradePct)}
                   >
@@ -286,7 +299,9 @@ export function RideView({
               </div>
 
               <div className="field">
-                <label>Basic Resistance (%)</label>
+                <label>
+                  Basic Resistance (%){trainerMode === 'resistance' ? ' · Active' : ''}
+                </label>
                 <div className="row">
                   <input
                     type="number"
@@ -294,11 +309,11 @@ export function RideView({
                     max={100}
                     step={5}
                     value={basicPct}
-                    onChange={(e) => setBasicPct(Number(e.target.value))}
+                    onChange={(e) => onBasicPctChange(Number(e.target.value))}
                     style={{ width: 90 }}
                   />
                   <button
-                    className="btn primary sm"
+                    className={`btn sm ${trainerMode === 'resistance' ? 'primary' : ''}`}
                     disabled={!activeDevice || busy}
                     onClick={() => void onSetBasicResistance(basicPct)}
                   >

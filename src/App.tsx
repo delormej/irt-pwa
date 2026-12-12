@@ -260,11 +260,34 @@ export function App() {
           telemetry={ant.telemetry}
           rideSamples={ant.rideSamples}
           rideStats={ant.rideStats}
+          trainerMode={trainerMode}
+          ergWatts={Number(powerInput) || 0}
+          gradePct={Number(gradeInput) || 0}
+          basicPct={Number(resInput) || 0}
+          onErgWattsChange={(w) => setPowerInput(String(w))}
+          onGradePctChange={(g) => setGradeInput(String(g))}
+          onBasicPctChange={(p) => setResInput(String(p))}
           onResetRide={ant.resetRide}
-          onSetTargetPower={ant.setTargetPower}
-          onSetTrackResistance={ant.setTrackResistance}
-          onSetBasicResistance={ant.setBasicResistance}
-          onMoveServo={ant.moveServo}
+          onSetTargetPower={async (w) => {
+            setTrainerMode('erg');
+            setPowerInput(String(w));
+            await ant.setTargetPower(w);
+          }}
+          onSetTrackResistance={async (g) => {
+            setTrainerMode('grade');
+            setGradeInput(String(g));
+            await ant.setTrackResistance(g);
+          }}
+          onSetBasicResistance={async (p) => {
+            setTrainerMode('resistance');
+            setResInput(String(p));
+            await ant.setBasicResistance(p);
+          }}
+          onMoveServo={async (pos) => {
+            setTrainerMode('servo');
+            setServoInput(pos);
+            await ant.moveServo(pos);
+          }}
         />
       ) : (
       <div className="grid">
