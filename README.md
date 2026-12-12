@@ -40,21 +40,29 @@ Open **`http://localhost:5173`** in Chromium/Chrome, click **Connect ANT+ Stick*
 
 ## Flashing Firmware (Nordic Legacy BLE DFU)
 
-Inside Ride nRF51 rollers use the **Nordic SDK 7.x Legacy BLE DFU** bootloader (service UUID `00001530-1212-efde-1523-785feabcd123`). Because Chrome's Web Bluetooth specification permanently blocklists `0x1530` in browsers, firmware flashing is a 2-step workflow:
+### Why firmware flashing uses the CLI instead of the browser
+Inside Ride nRF51 rollers use the **Nordic SDK 7.x Legacy BLE DFU** bootloader (service UUID `00001530-1212-efde-1523-785feabcd123`). Because this older bootloader does not require cryptographic firmware signatures, the Web Bluetooth specification **permanently blocklists `00001530-1212-efde-1523-785feabcd123`** in Chrome/Chromium's hardcoded GATT security blocklist so websites cannot silently flash or brick nearby nRF51 devices. No browser-side JavaScript can bypass that blocklist.
 
-### Option A — Linux (using the included Python CLI)
-1. Put the roller into DFU mode by clicking **1. Reboot Roller to DFU (ANT+)** in Section 4 of the PWA.
-2. Flash the Nordic DFU `.zip` (or raw `.bin`) over Bluetooth from the `cli/` directory:
-   ```bash
-   cd cli
-   uv sync
-   uv run irt dfu /path/to/IRT_V2_REV_A1_C_1_15_4.zip
-   ```
-   The CLI auto-discovers `IRT DFU` (`0x1530`) via BlueZ (`bleak`), erases flash, sends the init packet, streams the firmware with progress, validates, and reboots the roller (~35–40s for a 50 KB image).
-3. Click **Read All from Device** in the PWA to verify the new firmware version.
+The companion Python CLI (`bleak`) talks directly to Linux's BlueZ stack outside the browser — and **nRF Connect / nRF DFU** talks directly to Android's native Bluetooth stack — so neither is subject to Chrome's blocklist.
 
-### Option B — Android (using nRF Connect / nRF DFU)
-1. Tap **1. Reboot Roller to DFU (ANT+)** in Section 4 of the PWA.
+### Option A — Linux (one-command CLI flash)
+Make sure no browser tab currently has the ANT+ USB stick open if using `--reboot`, then run:
+
+```bash
+cd cli
+uv sync
+
+# Reboot the roller into DFU mode over ANT+ and immediately flash over BLE:
+uv run irt dfu --reboot /path/to/IRT_V2_REV_A1_C_1_15_4.zip
+
+# Or if the roller is already in DFU mode:
+uv run irt dfu /path/to/IRT_V2_REV_A1_C_1_15_4.zip
+```
+
+The CLI auto-discovers `IRT DFU` (`0x1530`) via BlueZ, erases flash, sends the init packet, streams the firmware with progress, validates, and reboots the roller (~35–40s for a 50 KB image).
+
+### Option B — Android (nRF Connect / nRF DFU)
+1. Put the roller into DFU mode (e.g. via `uv run irt dfu --reboot` or a button hold if supported by your unit).
 2. Open **nRF Connect for Mobile** (or **nRF Device Firmware Update**) from the Play Store, connect to **`IRT DFU`**, select your `.zip` firmware package, and tap **Start**.
 
 ## Tests & Production Build

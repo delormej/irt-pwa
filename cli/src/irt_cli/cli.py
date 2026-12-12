@@ -13,6 +13,7 @@ from .dfu import flash_dfu, load_dfu_package
 from .protocol import (
     BP_DEVICE_TYPE,
     FEC_DEVICE_TYPE,
+    IRT_CMD_SET_DFU,
     IRT_EXTRA_INFO_PAGES,
     PAGE_COMMAND_STATUS,
     PAGE_GENERAL_FE_DATA,
@@ -24,6 +25,7 @@ from .protocol import (
     decode_specific_trainer_data,
     encode_basic_resistance,
     encode_blink_led,
+    encode_irt_specific_command,
     encode_request_data_page,
     encode_set_servo_position,
     encode_target_power,
@@ -275,8 +277,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_dfu = sub.add_parser("dfu", help="Flash firmware (.zip or .bin) over Nordic Legacy BLE DFU")
     p_dfu.add_argument("file", help="Path to Nordic DFU .zip package or raw .bin file")
+    p_dfu.add_argument(
+        "--reboot",
+        action="store_true",
+        help="Send ANT+ reboot-to-DFU command (0xF0/0x64) before flashing over BLE",
+    )
+    p_dfu.add_argument("--device-id", type=int, default=0, help="ANT+ device ID (for --reboot)")
+    p_dfu.add_argument(
+        "--profile",
+        choices=["auto", "fec", "bp"],
+        default="auto",
+        help="ANT+ profile for --reboot (default: auto)",
+    )
     p_dfu.add_argument("--address", default=None, help="Optional BLE MAC address (auto-scans if omitted)")
-    p_dfu.add_argument("--timeout", type=float, default=8.0, help="BLE scan timeout in seconds")
+    p_dfu.add_argument("--timeout", type=float, default=10.0, help="Scan/connect timeout in seconds")
 
     return parser
 
@@ -308,6 +322,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.command == "dfu":
             pkg = load_dfu_package(args.file)
+            if args.reboot:
+                rc = _cmd_simple_ack(
+                    args, "enter_dfu_mode", encode_irt_specific_command(IRT_CMD_SET_DFU)
+                )
+                if rc != 0:
+                    return rc
+                print("Waiting 2s for roller to enter BLE DFU bootloader...")
+                time.sleep(2.0)
             asyncio.run(flash_dfu(pkg, address=args.address, timeout=args.timeout))
             return 0
     except AntStickError as exc:

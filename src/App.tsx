@@ -7,7 +7,6 @@ import {
   SERVO_LIMITS,
   SettingsBit,
 } from './ant/irtProtocol';
-import { DfuPackage, parseDfuFile } from './dfu/dfuPackage';
 import { RideView } from './components/RideView';
 import { useAntDevice } from './hooks/useAntDevice';
 
@@ -67,26 +66,6 @@ export function App() {
 
   // Log filter
   const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt'>('all');
-
-  // BLE DFU package inspector state
-  const [dfuPackage, setDfuPackage] = useState<DfuPackage | null>(null);
-  const [dfuError, setDfuError] = useState<string | null>(null);
-
-  const handleDfuFileChange = async (file: File | null) => {
-    setDfuError(null);
-    if (!file) {
-      setDfuPackage(null);
-      return;
-    }
-    try {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const parsed = parseDfuFile(file.name, buf);
-      setDfuPackage(parsed);
-    } catch (err) {
-      setDfuPackage(null);
-      setDfuError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   // Sync calibration inputs when device responds
   useEffect(() => {
@@ -1068,61 +1047,10 @@ export function App() {
           )}
         </section>
 
-        {/* Firmware Update (BLE DFU) */}
-        <section className="card span-2">
-          <div className="card-header">
-            <h2>4. Firmware Update (Nordic Legacy BLE DFU)</h2>
-            <span className="pill warn">Use CLI (Linux) or nRF Connect (Android) to Flash</span>
-          </div>
-
-          <div className="banner">
-            Chrome&apos;s Web Bluetooth security blocklist blocks Nordic Legacy DFU (
-            <code>0x1530</code>) in the browser. Use <strong>Reboot to DFU (ANT+)</strong> below,
-            then flash your <code>.zip</code> with{' '}
-            <code>uv run irt dfu &lt;firmware.zip&gt;</code> on Linux (in <code>cli/</code>) or{' '}
-            <strong>nRF Connect / nRF DFU</strong> on Android.
-          </div>
-
-          {dfuError && <div className="banner error">{dfuError}</div>}
-
-          <div className="row">
-            <button
-              className="btn danger sm"
-              disabled={!ant.activeDevice || ant.busy}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    'Reboot the roller into BLE DFU bootloader mode? (ANT+ will disconnect while in DFU mode.)',
-                  )
-                ) {
-                  void ant.enterDfu();
-                }
-              }}
-            >
-              1. Reboot Roller to DFU (ANT+)
-            </button>
-            <input
-              type="file"
-              accept=".zip,.bin"
-              onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
-              title="Optional: inspect a DFU .zip or .bin package"
-            />
-          </div>
-
-          {dfuPackage && (
-            <div className="muted">
-              Verified <strong>{dfuPackage.fileName}</strong> ({dfuPackage.source.toUpperCase()}) ·{' '}
-              Firmware: <code>{dfuPackage.firmware.length.toLocaleString()} bytes</code> · Init
-              packet: <code>{dfuPackage.initPacket.length} bytes</code> · CRC16:{' '}
-              <code>0x{dfuPackage.crc16.toString(16).toUpperCase().padStart(4, '0')}</code>
-            </div>
-          )}
-        </section>
-
         {/* Raw Packet Inspector */}
         <section className="card span-2">
           <div className="card-header">
-            <h2>5. Raw ANT+ Packet Log</h2>
+            <h2>4. Raw ANT+ Packet Log</h2>
             <div className="row">
               <select
                 value={logFilter}
