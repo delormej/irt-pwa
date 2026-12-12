@@ -150,6 +150,15 @@ export interface LegacyCalibrationState {
 export interface TrainerTelemetry {
   instantPowerW?: number;
   speedMps?: number;
+  cadenceRpm?: number;
+  resistancePct?: number;
+  elapsedTimeRaw?: number;
+  distanceRaw?: number;
+}
+
+export function accumulateRollover8(prevRaw: number | null, nextRaw: number): number {
+  if (prevRaw === null) return 0;
+  return nextRaw >= prevRaw ? nextRaw - prevRaw : 256 - prevRaw + nextRaw;
 }
 
 const BATTERY_STATUS_LABELS: Record<number, string> = {
@@ -304,14 +313,31 @@ export function decodeTrainerTelemetry(
   const page = data[0];
   if (deviceType === DeviceType.FEC) {
     if (page === AntPage.GENERAL_FE_DATA) {
-      return { speedMps: readU16LE(data, 4) / 1000 };
+      return {
+        elapsedTimeRaw: data[2],
+        distanceRaw: data[3],
+        speedMps: readU16LE(data, 4) / 1000,
+      };
+    }
+    if (page === AntPage.GENERAL_SETTINGS) {
+      return {
+        resistancePct: data[6] === 0xff ? undefined : data[6] / 2,
+      };
     }
     if (page === AntPage.SPECIFIC_TRAINER_DATA) {
-      return { instantPowerW: ((data[6] & 0x0f) << 8) | data[5] };
+      const cadence = data[2];
+      return {
+        cadenceRpm: cadence === 0xff ? undefined : cadence,
+        instantPowerW: ((data[6] & 0x0f) << 8) | data[5],
+      };
     }
   } else if (deviceType === DeviceType.BIKE_POWER) {
     if (page === 0x10) {
-      return { instantPowerW: readU16LE(data, 6) };
+      const cadence = data[3];
+      return {
+        cadenceRpm: cadence === 0xff ? undefined : cadence,
+        instantPowerW: readU16LE(data, 6),
+      };
     }
   }
   return {};

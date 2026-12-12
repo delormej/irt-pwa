@@ -13,6 +13,7 @@ import {
   ManufacturerInfo,
   ProductInfo,
   TrainerTelemetry,
+  accumulateRollover8,
   decodeBatteryStatus,
   decodeFecIrtSettings,
   decodeFecPowerAdjust,
@@ -54,7 +55,27 @@ export interface ActiveDevice {
   deviceType: number;
 }
 
+export interface RideSample {
+  timestampMs: number;
+  powerW: number;
+  speedMph: number;
+  cadenceRpm: number | null;
+  servoPos: number | null;
+  target: number | null;
+}
+
+export interface RideStats {
+  elapsedSeconds: number;
+  distanceMeters: number;
+  powerAvg3s: number;
+  powerAvg10s: number;
+  powerAvg30s: number;
+  maxPowerW: number;
+}
+
 const MAX_LOG_ENTRIES = 200;
+const MAX_RIDE_SAMPLES = 300; // 5 minutes at 1 Hz
+const MPS_TO_MPH = 2.23693629;
 
 export function useAntDevice() {
   const stickRef = useRef<WebUsbAntStick | null>(null);
@@ -73,6 +94,26 @@ export function useAntDevice() {
 
   const [extraInfo, setExtraInfo] = useState<IrtExtraInfo | null>(null);
   const [telemetry, setTelemetry] = useState<TrainerTelemetry>({});
+  const [rideSamples, setRideSamples] = useState<RideSample[]>([]);
+  const [rideStats, setRideStats] = useState<RideStats>({
+    elapsedSeconds: 0,
+    distanceMeters: 0,
+    powerAvg3s: 0,
+    powerAvg10s: 0,
+    powerAvg30s: 0,
+    maxPowerW: 0,
+  });
+
+  // Refs for rollover accumulation & 1 Hz ride chart sampling
+  const prevElapsedRawRef = useRef<number | null>(null);
+  const prevDistRawRef = useRef<number | null>(null);
+  const accumElapsedQtrRef = useRef(0);
+  const accumDistMetersRef = useRef(0);
+  const maxPowerRef = useRef(0);
+  const latestTelemetryRef = useRef<TrainerTelemetry>({});
+  const latestExtraRef = useRef<IrtExtraInfo | null>(null);
+  const powerHistoryRef = useRef<Array<{ t: number; w: number }>>([]);
+  const lastSampleMsRef = useRef(0);
   const [productInfo, setProductInfo] = useState<ProductInfo | null>(null);
   const [manufacturerInfo, setManufacturerInfo] = useState<ManufacturerInfo | null>(null);
   const [batteryStatus, setBatteryStatus] = useState<BatteryStatus | null>(null);
@@ -97,6 +138,79 @@ export function useAntDevice() {
     };
   }, []);
 
+  const resetRide = useCallback(() => {
+    prevElapsedRawRef.current = null;
+    prevDistRawRef.current = null;
+    accumElapsedQtrRef.current = 0;
+    accumDistMetersRef.current = 0;
+    maxPowerRef.current = 0;
+    powerHistoryRef.current = [];
+    lastSampleMsRef.current = 0;
+    setRideSamples([]);
+    setRideStats({
+      elapsedSeconds: 0,
+      distanceMeters: 0,
+      powerAvg3s: 0,
+      powerAvg10s: 0,
+      powerAvg30s: 0,
+      maxPowerW: 0,
+    });
+  }, []);
+
+  const recordRidePoint = useCallback((now: number) => {
+    const t = latestTelemetryRef.current;
+    const ex = latestExtraRef.current;
+    const powerW = t.instantPowerW ?? 0;
+
+    if (powerW > maxPowerRef.current) {
+      maxPowerRef.current = powerW;
+    }
+
+    const hist = powerHistoryRef.current;
+    hist.push({ t: now, w: powerW });
+    const cutoff30 = now - 30_000;
+    while (hist.length > 0 && hist[0].t < cutoff30) {
+      hist.shift();
+    }
+
+    const avgWindow = (sec: number) => {
+      const minT = now - sec * 1000;
+      let sum = 0;
+      let count = 0;
+      for (let i = hist.length - 1; i >= 0; i--) {
+        if (hist[i].t < minT) break;
+        sum += hist[i].w;
+        count++;
+      }
+      return count > 0 ? Math.round(sum / count) : 0;
+    };
+
+    setRideStats({
+      elapsedSeconds: accumElapsedQtrRef.current / 4,
+      distanceMeters: accumDistMetersRef.current,
+      powerAvg3s: avgWindow(3),
+      powerAvg10s: avgWindow(10),
+      powerAvg30s: avgWindow(30),
+      maxPowerW: maxPowerRef.current,
+    });
+
+    if (now - lastSampleMsRef.current >= 1000) {
+      lastSampleMsRef.current = now;
+      const sample: RideSample = {
+        timestampMs: now,
+        powerW,
+        speedMph: (t.speedMps ?? 0) * MPS_TO_MPH,
+        cadenceRpm: t.cadenceRpm ?? null,
+        servoPos: ex?.servoPosition ?? null,
+        target: ex?.target ?? null,
+      };
+      setRideSamples((prev) => {
+        const next = [...prev, sample];
+        return next.length > MAX_RIDE_SAMPLES ? next.slice(next.length - MAX_RIDE_SAMPLES) : next;
+      });
+    }
+  }, []);
+
   const handlePage = useCallback((data: Uint8Array, extended?: DiscoveredAntDevice) => {
     if (extended) {
       setDiscovered((prev) => {
@@ -113,7 +227,10 @@ export function useAntDevice() {
 
     const page = data[0];
     if (page === AntPage.IRT_EXTRA_INFO || page === AntPage.IRT_EXTRA_INFO_LEGACY) {
-      setExtraInfo(decodeIrtExtraInfo(data));
+      const decoded = decodeIrtExtraInfo(data);
+      latestExtraRef.current = decoded;
+      setExtraInfo(decoded);
+      recordRidePoint(Date.now());
       return;
     }
     if (page === AntPage.PRODUCT_INFO) {
@@ -151,11 +268,24 @@ export function useAntDevice() {
     const dev = activeDeviceRef.current;
     if (dev) {
       const t = decodeTrainerTelemetry(data, dev.deviceType);
-      if (t.instantPowerW !== undefined || t.speedMps !== undefined) {
-        setTelemetry((prev) => ({ ...prev, ...t }));
+      if (Object.keys(t).length > 0) {
+        if (t.elapsedTimeRaw !== undefined) {
+          accumElapsedQtrRef.current += accumulateRollover8(
+            prevElapsedRawRef.current,
+            t.elapsedTimeRaw,
+          );
+          prevElapsedRawRef.current = t.elapsedTimeRaw;
+        }
+        if (t.distanceRaw !== undefined) {
+          accumDistMetersRef.current += accumulateRollover8(prevDistRawRef.current, t.distanceRaw);
+          prevDistRawRef.current = t.distanceRaw;
+        }
+        latestTelemetryRef.current = { ...latestTelemetryRef.current, ...t };
+        setTelemetry(latestTelemetryRef.current);
+        recordRidePoint(Date.now());
       }
     }
-  }, []);
+  }, [recordRidePoint]);
 
   const connectStick = useCallback(async () => {
     setError(null);
@@ -237,7 +367,10 @@ export function useAntDevice() {
     try {
       setScanning(false);
       setExtraInfo(null);
+      latestExtraRef.current = null;
+      latestTelemetryRef.current = {};
       setTelemetry({});
+      resetRide();
       setProductInfo(null);
       setManufacturerInfo(null);
       setBatteryStatus(null);
@@ -479,6 +612,9 @@ export function useAntDevice() {
     busy,
     extraInfo,
     telemetry,
+    rideSamples,
+    rideStats,
+    resetRide,
     productInfo,
     manufacturerInfo,
     batteryStatus,

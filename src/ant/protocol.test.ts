@@ -5,6 +5,7 @@ import {
   DeviceType,
   LegacySubpage,
   SettingsBit,
+  accumulateRollover8,
   decodeBatteryStatus,
   decodeFecIrtSettings,
   decodeIrtExtraInfo,
@@ -111,10 +112,13 @@ describe('IRT protocol decoders (verified against live device 10310 packets)', (
     expect(batt.statusLabel).toBe('Good');
     expect(
       decodeTrainerTelemetry([0x19, 1, 80, 0, 0, 0x04, 0x01, 0x30], DeviceType.FEC),
-    ).toEqual({ instantPowerW: 260 });
+    ).toEqual({ cadenceRpm: 80, instantPowerW: 260 });
     expect(
-      decodeTrainerTelemetry([0x10, 1, 0xff, 0xff, 0, 0, 0xc8, 0x00], DeviceType.BIKE_POWER),
-    ).toEqual({ instantPowerW: 200 });
+      decodeTrainerTelemetry([0x10, 1, 0xff, 88, 0, 0, 0xc8, 0x00], DeviceType.BIKE_POWER),
+    ).toEqual({ cadenceRpm: 88, instantPowerW: 200 });
+    expect(accumulateRollover8(null, 10)).toBe(0);
+    expect(accumulateRollover8(10, 14)).toBe(4);
+    expect(accumulateRollover8(254, 2)).toBe(4);
   });
 });
 

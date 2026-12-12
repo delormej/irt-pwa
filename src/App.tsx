@@ -13,6 +13,7 @@ import {
   flashNordicLegacyDfu,
   isWebBluetoothSupported,
 } from './dfu/nordicLegacyDfu';
+import { RideView } from './components/RideView';
 import { useAntDevice } from './hooks/useAntDevice';
 
 const DEVICE_TYPE_LABELS: Record<number, string> = {
@@ -34,6 +35,7 @@ const SETTINGS_OPTIONS = [
 
 export function App() {
   const ant = useAntDevice();
+  const [activeTab, setActiveTab] = useState<'bench' | 'ride'>('bench');
 
   // Manual connect fields
   const [manualId, setManualId] = useState('0');
@@ -231,6 +233,40 @@ export function App() {
       {ant.error && <div className="banner error">{ant.error}</div>}
       <div className="banner">{ant.statusMessage}</div>
 
+      <nav className="tab-bar" role="tablist">
+        <button
+          role="tab"
+          aria-selected={activeTab === 'ride'}
+          className={`tab-btn ${activeTab === 'ride' ? 'active' : ''}`}
+          onClick={() => setActiveTab('ride')}
+        >
+          Live Ride
+        </button>
+        <button
+          role="tab"
+          aria-selected={activeTab === 'bench'}
+          className={`tab-btn ${activeTab === 'bench' ? 'active' : ''}`}
+          onClick={() => setActiveTab('bench')}
+        >
+          Bench &amp; Settings
+        </button>
+      </nav>
+
+      {activeTab === 'ride' ? (
+        <RideView
+          activeDevice={ant.activeDevice}
+          busy={ant.busy}
+          extraInfo={ant.extraInfo}
+          telemetry={ant.telemetry}
+          rideSamples={ant.rideSamples}
+          rideStats={ant.rideStats}
+          onResetRide={ant.resetRide}
+          onSetTargetPower={ant.setTargetPower}
+          onSetTrackResistance={ant.setTrackResistance}
+          onSetBasicResistance={ant.setBasicResistance}
+          onMoveServo={ant.moveServo}
+        />
+      ) : (
       <div className="grid">
         {/* Scanner & Connection */}
         <section className="card">
@@ -1128,6 +1164,7 @@ export function App() {
           </div>
         </section>
       </div>
+      )}
     </div>
   );
 }
