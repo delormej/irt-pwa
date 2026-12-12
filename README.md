@@ -1,5 +1,7 @@
 # Inside Ride ANT+ Bench (WebUSB PWA)
 
+**Live App:** [https://jjdelorme.github.io/irt-pwa/](https://jjdelorme.github.io/irt-pwa/)
+
 Cross-platform WebUSB Progressive Web App for Inside Ride (IRT) rollers — works on **Omarchy Linux**, **macOS**, **Windows (WinUSB)**, and **Android (USB-C OTG)** in Chrome / Chromium / Edge / Brave.
 
 Supports both **Legacy Bike Power (`0x0B`)** rollers (page `0x24` + `0x02` calibration subpages) and **Modern FE-C (`0x11`)** rollers (pages `0xF1`, `0xF2`, `0x37`, `0x30`, `0x31`).
