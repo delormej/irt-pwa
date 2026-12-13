@@ -20,6 +20,7 @@ import {
 } from './dfu/nordicLegacyDfu';
 import { RideView } from './components/RideView';
 import { useAntDevice } from './hooks/useAntDevice';
+import { useWakeLock } from './hooks/useWakeLock';
 
 const DEVICE_TYPE_LABELS: Record<number, string> = {
   [DeviceType.BIKE_POWER]: 'Bike Power (0x0B)',
@@ -41,6 +42,7 @@ const SETTINGS_OPTIONS = [
 export function App() {
   const ant = useAntDevice();
   const [activeTab, setActiveTab] = useState<'bench' | 'ride'>('bench');
+  const wakeLock = useWakeLock(activeTab === 'ride');
 
   // Manual connect fields
   const [manualId, setManualId] = useState('0');
@@ -311,6 +313,7 @@ export function App() {
         <RideView
           activeDevice={ant.activeDevice}
           busy={ant.busy}
+          screenAwake={wakeLock.active}
           extraInfo={ant.extraInfo}
           telemetry={ant.telemetry}
           rideSamples={ant.rideSamples}

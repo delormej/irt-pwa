@@ -25,6 +25,7 @@ function formatElapsed(totalSeconds: number): string {
 interface RideViewProps {
   activeDevice: ActiveDevice | null;
   busy: boolean;
+  screenAwake?: boolean;
   extraInfo: IrtExtraInfo | null;
   telemetry: TrainerTelemetry;
   rideSamples: RideSample[];
@@ -46,6 +47,7 @@ interface RideViewProps {
 export function RideView({
   activeDevice,
   busy,
+  screenAwake = false,
   extraInfo,
   telemetry,
   rideSamples,
@@ -83,7 +85,10 @@ export function RideView({
       {/* Hero Ride Metrics */}
       <section className="card">
         <div className="card-header">
-          <h2>Live Ride Telemetry</h2>
+          <div className="row">
+            <h2>Live Ride Telemetry</h2>
+            {screenAwake && <span className="pill ok">Screen Awake</span>}
+          </div>
           <div className="row">
             <select
               value={avgWindow}
