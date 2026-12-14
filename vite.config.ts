@@ -44,12 +44,6 @@ function githubReleaseProxyPlugin(): Plugin {
 
 export default defineConfig({
   base: './',
-  server: {
-    allowedHosts: true,
-  },
-  preview: {
-    allowedHosts: true,
-  },
   plugins: [
     githubReleaseProxyPlugin(),
     react(),
@@ -60,8 +54,8 @@ export default defineConfig({
         name: 'Inside Ride ANT+ Bench',
         short_name: 'IRT Bench',
         description: 'WebUSB ANT+ servo control, telemetry, and calibration tool for Inside Ride rollers.',
-        theme_color: '#0e1416',
-        background_color: '#0e1416',
+        theme_color: '#f5fafb',
+        background_color: '#f5fafb',
         display: 'standalone',
         orientation: 'any',
         icons: [

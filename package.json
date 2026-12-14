@@ -13,9 +13,9 @@
     "fetch:firmware": "node scripts/fetch-github-releases.mjs"
   },
   "dependencies": {
-    "fflate": "^0.8.0",
-    "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "fflate": "^0.8.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.1.0",

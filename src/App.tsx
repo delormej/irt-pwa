@@ -85,14 +85,14 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; title: string 
 ];
 
 function getInitialTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'dark';
+  if (typeof window === 'undefined') return 'light';
   try {
     const saved = window.localStorage.getItem('irt-m3-theme');
     if (saved === 'light' || saved === 'dark') return saved;
   } catch {
     // Ignore storage errors in sandboxed iframes
   }
-  return 'dark';
+  return 'light';
 }
 
 export function App() {
@@ -465,7 +465,7 @@ export function App() {
           </span>
           <div className="md-brand-text">
             <span className="md-brand-title">Inside Ride</span>
-            <span className="md-brand-sub">ANT+ Bench PWA</span>
+            <span className="md-brand-sub">ANT+ Bench</span>
           </div>
         </div>
 

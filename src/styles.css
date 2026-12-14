@@ -441,12 +441,12 @@ a:hover {
   gap: 8px;
 }
 
-.md-mobile-usb-btn {
+.md-top-bar-actions .md-mobile-usb-btn {
   display: inline-flex;
 }
 
 @media (min-width: 600px) {
-  .md-mobile-usb-btn {
+  .md-top-bar-actions .md-mobile-usb-btn {
     display: none;
   }
 }
