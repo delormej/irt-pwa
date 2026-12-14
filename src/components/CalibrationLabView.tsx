@@ -35,6 +35,19 @@ import {
   tickSession,
   triggerCsvDownload,
 } from '../calibration/calibrationSession';
+import {
+  CheckIcon,
+  DownloadIcon,
+  PauseIcon,
+  PlayIcon,
+  ReplayIcon,
+  ScienceIcon,
+  ShareIcon,
+  SkipNextIcon,
+  StopIcon,
+  WarningIcon,
+} from './m3/Icons';
+import { MdSwitch } from './m3/MdSwitch';
 
 const SAMPLE_INTERVAL_MS = 250; // 4 Hz synchronized telemetry sampling
 
@@ -162,7 +175,12 @@ export function CalibrationLabView({
       onRecordMarkerRef.current(result.marker.label, result.marker.details);
     }
 
-    if (result.marker && voiceCuesRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (
+      result.marker &&
+      voiceCuesRef.current &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window
+    ) {
       const nextStepObj = getCurrentStep(result.state);
       let phrase: string | null = null;
       if (result.marker.label === 'calibration_complete') {
@@ -262,18 +280,16 @@ export function CalibrationLabView({
         triggerCsvDownload(filename, csv);
       }
     } catch (err) {
-      setServoError(
-        `Share CSV failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      setServoError(`Share CSV failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
-  const activeProtocol = isSessionActive || session.samples.length > 0 ? session.protocol : selectedProtocol;
+  const activeProtocol =
+    isSessionActive || session.samples.length > 0 ? session.protocol : selectedProtocol;
   const currentStep = getCurrentStep(session);
   const remainingSec = getStepRemainingSec(session);
 
-  const liveSpeedMph =
-    telemetry.speedMps !== undefined ? telemetry.speedMps * MPS_TO_MPH : null;
+  const liveSpeedMph = telemetry.speedMps !== undefined ? telemetry.speedMps * MPS_TO_MPH : null;
   const trainerConnected = Boolean(activeDevice && connectionState === 'connected');
   const pmConnected = Boolean(powerMeterDevice && powerMeterConnectionState === 'connected');
 
@@ -314,26 +330,38 @@ export function CalibrationLabView({
 
   const heroPhaseClass =
     session.status === 'completed'
-      ? 'cal-hero-done'
+      ? 'phase-done'
       : session.status === 'aborted'
-        ? 'cal-hero-aborted'
+        ? 'phase-aborted'
         : session.status === 'paused'
-          ? 'cal-hero-paused'
+          ? 'phase-paused'
           : currentStep
-            ? `cal-hero-${currentStep.phase}`
+            ? `phase-${currentStep.phase}`
             : '';
 
   return (
-    <div className="ride-layout">
+    <div className="md-stack">
       {/* Connection Readiness & Status */}
-      <section className="card">
-        <div className="card-header">
-          <div className="row">
-            <h2>Calibration Lab</h2>
-            <span className={`pill ${trainerConnected ? 'ok' : connectionState === 'searching' ? 'warn' : 'danger'}`}>
-              Trainer: {trainerConnected ? `Connected (ID ${activeDevice?.deviceId || 'Any'})` : connectionState === 'searching' ? 'Searching…' : 'Disconnected'}
+      <section className="md-card">
+        <div className="md-card-header">
+          <div className="md-card-title-group">
+            <span className="md-card-icon">
+              <ScienceIcon size={22} />
             </span>
-            <span className={`pill ${pmConnected ? 'ok' : powerMeterConnectionState === 'searching' ? 'warn' : 'warn'}`}>
+            <h2>Calibration Readiness</h2>
+            <span
+              className={`md-chip ${
+                trainerConnected ? 'ok' : connectionState === 'searching' ? 'warn' : 'danger'
+              }`}
+            >
+              Trainer:{' '}
+              {trainerConnected
+                ? `Connected (ID ${activeDevice?.deviceId || 'Any'})`
+                : connectionState === 'searching'
+                  ? 'Searching…'
+                  : 'Disconnected'}
+            </span>
+            <span className={`md-chip ${pmConnected ? 'tertiary' : 'warn'}`}>
               Power Meter:{' '}
               {pmConnected
                 ? `Connected${powerMeterTelemetry?.instantPowerW !== undefined ? ` · ${powerMeterTelemetry.instantPowerW} W` : ''}`
@@ -341,86 +369,111 @@ export function CalibrationLabView({
                   ? 'Searching…'
                   : 'Not Connected'}
             </span>
-            {screenAwake && <span className="pill ok">Screen Awake</span>}
-            {recording && <span className="pill ok">ANT+ Log Active (Markers Enabled)</span>}
+            {screenAwake && <span className="md-chip ok">Screen Awake</span>}
+            {recording && <span className="md-chip ok">ANT+ Log Markers Active</span>}
           </div>
-          <div className="row">
-            <label className="checkbox-item" title="Speak step transitions aloud so you can ride hands-free">
-              <input
-                type="checkbox"
-                checked={voiceCues}
-                onChange={(e) => setVoiceCues(e.target.checked)}
-              />
-              Voice Cues
-            </label>
+
+          <div className="md-row">
+            <MdSwitch
+              checked={voiceCues}
+              onChange={setVoiceCues}
+              label="Voice Cues"
+              title="Speak step transitions aloud so you can ride hands-free"
+            />
             {canShareCsv && (
               <button
-                className="btn sm primary"
+                type="button"
+                className="md-btn md-btn-filled sm"
                 onClick={() => void handleShareCsv()}
                 disabled={session.samples.length === 0}
                 title="Share CSV via Android/mobile Share Sheet (Google Drive, Syncthing, email, etc.)"
               >
+                <ShareIcon size={16} />
                 Share CSV
               </button>
             )}
             <button
-              className="btn sm"
+              type="button"
+              className="md-btn md-btn-tonal sm"
               onClick={handleDownloadCsv}
               disabled={session.samples.length === 0}
               title="Export collected synchronized calibration telemetry as CSV"
             >
-              Download CSV ({session.samples.length.toLocaleString()} rows)
+              <DownloadIcon size={16} />
+              Download CSV ({session.samples.length.toLocaleString()})
             </button>
           </div>
         </div>
 
         {!pmConnected && (
-          <div className="banner cal-warn-banner">
-            Reference Power Meter is not connected. You can still run any protocol, but{' '}
-            <code>pm_watts</code> and <code>pm_cadence</code> will be blank in the exported CSV.
-            Pair an external ANT+ Bike Power meter in <strong>Bench &amp; Settings</strong> for
-            model fitting.
+          <div className="md-banner warn">
+            <span className="md-banner-icon">
+              <WarningIcon size={18} />
+            </span>
+            <span>
+              Reference Power Meter is not connected. You can still run any protocol, but{' '}
+              <code>pm_watts</code> and <code>pm_cadence</code> will be blank in the exported CSV.
+              Pair an external ANT+ Bike Power meter in <strong>Bench &amp; Settings</strong> for
+              model fitting.
+            </span>
           </div>
         )}
 
         {!trainerConnected && (
-          <div className="banner cal-warn-banner">
-            Trainer is not connected. Automatic servo commands will be skipped until you connect a
-            roller in <strong>Bench &amp; Settings</strong>.
+          <div className="md-banner warn">
+            <span className="md-banner-icon">
+              <WarningIcon size={18} />
+            </span>
+            <span>
+              Trainer is not connected. Automatic servo commands will be skipped until you connect a
+              roller in <strong>Bench &amp; Settings</strong>.
+            </span>
           </div>
         )}
 
-        {servoError && <div className="banner error">{servoError}</div>}
+        {servoError && (
+          <div className="md-banner error" role="alert">
+            <span className="md-banner-icon">
+              <WarningIcon size={18} />
+            </span>
+            <span>{servoError}</span>
+          </div>
+        )}
       </section>
 
       {/* Protocol Selector Cards */}
-      <section className="card">
-        <div className="card-header">
+      <section className="md-card">
+        <div className="md-card-header">
           <h2>1. Select Calibration Protocol</h2>
-          <span className="muted">
+          <span className="md-muted">
             {isSessionActive
               ? 'Protocol locked while session is active — Abort to switch.'
               : 'Choose a protocol and adjust options before starting.'}
           </span>
         </div>
 
-        <div className="cal-protocol-grid">
+        <div className="md-protocol-grid">
           {allProtocols.map((proto) => {
             const isSelected = selectedProtocolId === proto.id;
             return (
               <button
                 key={proto.id}
                 type="button"
-                className={`cal-protocol-card ${isSelected ? 'selected' : ''}`}
+                className={`md-protocol-card ${isSelected ? 'selected' : ''}`}
                 onClick={() => setSelectedProtocolId(proto.id)}
                 disabled={isSessionActive}
               >
-                <div className="cal-protocol-top">
-                  <strong>{proto.shortName}</strong>
-                  <span className="pill">~{proto.estimatedMinutes} min · {proto.steps.length} steps</span>
+                <div className="md-protocol-top">
+                  <span className="md-row" style={{ gap: 6 }}>
+                    {isSelected && <CheckIcon size={18} />}
+                    <strong>{proto.shortName}</strong>
+                  </span>
+                  <span className="md-chip">
+                    ~{proto.estimatedMinutes} min · {proto.steps.length} steps
+                  </span>
                 </div>
-                <div className="cal-protocol-desc">{proto.description}</div>
-                <div className="cal-protocol-purpose">{proto.purpose}</div>
+                <div className="md-protocol-desc">{proto.description}</div>
+                <div className="md-protocol-purpose">{proto.purpose}</div>
               </button>
             );
           })}
@@ -428,14 +481,16 @@ export function CalibrationLabView({
 
         {/* Per-protocol configuration options */}
         {(selectedProtocolId === 'full_suite' || selectedProtocolId === 'thermal_soak') && (
-          <div className="cal-config-bar">
-            <div className="field">
-              <label htmlFor="thermal-servo-input">
-                Thermal Soak Servo Position ({SERVO_LIMITS.MAX_RESISTANCE}–{SERVO_LIMITS.PARKED_OFF})
+          <div className="md-form-grid">
+            <div className="md-field-group">
+              <label className="md-field-label" htmlFor="thermal-servo-input">
+                Thermal Soak Servo Position ({SERVO_LIMITS.MAX_RESISTANCE}–{SERVO_LIMITS.PARKED_OFF}
+                )
               </label>
               <input
                 id="thermal-servo-input"
                 type="number"
+                className="md-input"
                 min={SERVO_LIMITS.MAX_RESISTANCE}
                 max={SERVO_LIMITS.PARKED_OFF}
                 step={25}
@@ -444,11 +499,14 @@ export function CalibrationLabView({
                 onChange={(e) => setThermalServo(Number(e.target.value) || DEFAULT_THERMAL_SERVO)}
               />
             </div>
-            <div className="field">
-              <label htmlFor="thermal-speed-input">Thermal Target Speed (mph)</label>
+            <div className="md-field-group">
+              <label className="md-field-label" htmlFor="thermal-speed-input">
+                Thermal Target Speed (mph)
+              </label>
               <input
                 id="thermal-speed-input"
                 type="number"
+                className="md-input"
                 min={10}
                 max={28}
                 step={1}
@@ -459,11 +517,14 @@ export function CalibrationLabView({
                 }
               />
             </div>
-            <div className="field">
-              <label htmlFor="thermal-duration-input">Heat-Soak Duration (minutes)</label>
+            <div className="md-field-group">
+              <label className="md-field-label" htmlFor="thermal-duration-input">
+                Heat-Soak Duration (minutes)
+              </label>
               <input
                 id="thermal-duration-input"
                 type="number"
+                className="md-input"
                 min={1}
                 max={60}
                 step={1}
@@ -478,75 +539,88 @@ export function CalibrationLabView({
         )}
 
         {(selectedProtocolId === 'full_suite' || selectedProtocolId === 'speed_sweep') && (
-          <div className="row">
-            <label className="checkbox-item">
-              <input
-                type="checkbox"
-                checked={includeLowResCheck}
-                disabled={isSessionActive}
-                onChange={(e) => setIncludeLowResCheck(e.target.checked)}
-              />
-              Include optional servo 1450 low-resistance check (+5 steps, ~2 min)
-            </label>
+          <div className="md-row">
+            <MdSwitch
+              checked={includeLowResCheck}
+              disabled={isSessionActive}
+              onChange={setIncludeLowResCheck}
+              label="Include optional servo 1450 low-resistance check (+5 steps, ~2 min)"
+            />
           </div>
         )}
       </section>
 
       {/* Active Bike-Readable Instruction Hero & Controls */}
-      <section className="card">
-        <div className="card-header">
-          <div className="row">
+      <section className="md-card">
+        <div className="md-card-header">
+          <div className="md-card-title-group">
             <h2>{activeProtocol.name}</h2>
-            <span className="pill">
+            <span className="md-chip">
               Step {Math.min(session.stepIndex + 1, totalSteps)} / {totalSteps}
             </span>
-            <span className="pill">Elapsed {formatElapsed(session.elapsedSec)}</span>
-            <span className="pill">{session.samples.length.toLocaleString()} rows</span>
+            <span className="md-chip">Elapsed {formatElapsed(session.elapsedSec)}</span>
+            <span className="md-chip">{session.samples.length.toLocaleString()} rows</span>
           </div>
-          <span className={`pill ${session.status === 'running' ? 'ok' : session.status === 'paused' ? 'warn' : session.status === 'aborted' ? 'danger' : ''}`}>
+          <span
+            className={`md-chip ${
+              session.status === 'running'
+                ? 'ok'
+                : session.status === 'paused'
+                  ? 'warn'
+                  : session.status === 'aborted'
+                    ? 'danger'
+                    : ''
+            }`}
+          >
             {session.status.toUpperCase()}
           </span>
         </div>
 
-        <div className="progress-track">
-          <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+        <div
+          className="md-progress-track"
+          role="progressbar"
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div className="md-progress-fill" style={{ width: `${progressPct}%` }} />
         </div>
 
         {/* Big Bike-Readable Instruction Banner */}
-        <div className={`cal-hero ${heroPhaseClass}`}>
+        <div className={`md-cal-hero ${heroPhaseClass}`}>
           {session.status === 'completed' ? (
             <>
-              <div className="cal-hero-phase">PROTOCOL COMPLETE · MAGNET PARKED (2000)</div>
-              <div className="cal-hero-instruction">DONE! READY TO EXPORT CSV</div>
-              <div className="cal-hero-sub">
+              <div className="md-cal-hero-phase">PROTOCOL COMPLETE · MAGNET PARKED (2000)</div>
+              <div className="md-cal-hero-instruction">DONE! READY TO EXPORT CSV</div>
+              <div className="md-cal-hero-sub">
                 {session.completedSteps} completed · {session.skippedSteps} skipped ·{' '}
                 {session.samples.length.toLocaleString()} synchronized samples recorded
               </div>
             </>
           ) : session.status === 'aborted' ? (
             <>
-              <div className="cal-hero-phase">SESSION ABORTED · MAGNET PARKED (2000)</div>
-              <div className="cal-hero-instruction">PARTIAL DATA PRESERVED</div>
-              <div className="cal-hero-sub">
+              <div className="md-cal-hero-phase">SESSION ABORTED · MAGNET PARKED (2000)</div>
+              <div className="md-cal-hero-instruction">PARTIAL DATA PRESERVED</div>
+              <div className="md-cal-hero-sub">
                 {session.samples.length.toLocaleString()} samples captured — you can still download
                 the CSV or start again.
               </div>
             </>
           ) : currentStep ? (
             <>
-              <div className="cal-hero-phase">
+              <div className="md-cal-hero-phase">
                 {session.status === 'paused' ? 'PAUSED · ' : ''}
                 {currentStep.title} · TARGET SERVO {currentStep.targetServo}
               </div>
-              <div className="cal-hero-instruction">{currentStep.instruction}</div>
+              <div className="md-cal-hero-instruction">{currentStep.instruction}</div>
 
-              <div className="cal-hero-target-row">
+              <div className="md-cal-hero-target-row">
                 {remainingSec !== null && (
-                  <div className="cal-hero-timer">{formatClock(remainingSec)}</div>
+                  <div className="md-cal-hero-timer">{formatClock(remainingSec)}</div>
                 )}
 
                 {currentStep.phase === 'spinup' && currentStep.targetMinSpeedMph !== undefined && (
-                  <div className="cal-hero-badge">
+                  <div className="md-cal-hero-badge">
                     Target ≥ {currentStep.targetMinSpeedMph} mph · Now{' '}
                     {liveSpeedMph !== null ? `${liveSpeedMph.toFixed(1)} mph` : '—'}
                   </div>
@@ -554,7 +628,7 @@ export function CalibrationLabView({
 
                 {currentStep.phase === 'coastdown' &&
                   currentStep.targetMaxSpeedMph !== undefined && (
-                    <div className="cal-hero-badge">
+                    <div className="md-cal-hero-badge">
                       Coast to ≤ {currentStep.targetMaxSpeedMph} mph · Now{' '}
                       {liveSpeedMph !== null ? `${liveSpeedMph.toFixed(1)} mph` : '—'}
                     </div>
@@ -563,7 +637,7 @@ export function CalibrationLabView({
                 {currentStep.targetSpeedMph !== undefined &&
                   currentStep.speedToleranceMph !== undefined && (
                     <div
-                      className={`cal-hero-badge ${
+                      className={`md-cal-hero-badge ${
                         speedBandStatus === 'in'
                           ? 'band-ok'
                           : speedBandStatus === 'low' || speedBandStatus === 'high'
@@ -587,59 +661,75 @@ export function CalibrationLabView({
         </div>
 
         {/* Session Control Buttons */}
-        <div className="cal-controls">
+        <div className="md-cal-controls">
           {!isSessionActive ? (
             <button
-              className="btn primary cal-btn-lg"
+              type="button"
+              className="md-btn md-btn-filled lg"
               onClick={handleStart}
               disabled={busy}
             >
+              <PlayIcon size={20} />
               {session.status === 'completed' || session.status === 'aborted'
                 ? `Restart ${selectedProtocol.shortName}`
                 : `Start ${selectedProtocol.shortName}`}
             </button>
           ) : (
             <>
-              <button className="btn primary cal-btn-lg" onClick={handlePauseResume}>
+              <button
+                type="button"
+                className="md-btn md-btn-filled lg"
+                onClick={handlePauseResume}
+              >
+                {session.status === 'running' ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
                 {session.status === 'running' ? 'Pause' : 'Resume'}
               </button>
-              <button className="btn cal-btn-lg" onClick={handleNext}>
-                Next Step →
+              <button type="button" className="md-btn md-btn-tonal lg" onClick={handleNext}>
+                <SkipNextIcon size={20} />
+                Next Step
               </button>
-              <button className="btn cal-btn-lg" onClick={handleSkip}>
+              <button type="button" className="md-btn md-btn-outlined lg" onClick={handleSkip}>
                 Skip Step
               </button>
-              <button className="btn cal-btn-lg" onClick={handleRepeat}>
+              <button type="button" className="md-btn md-btn-outlined lg" onClick={handleRepeat}>
+                <ReplayIcon size={18} />
                 Repeat Step
               </button>
-              <button className="btn danger cal-btn-lg" onClick={handleAbort}>
+              <button type="button" className="md-btn md-btn-danger lg" onClick={handleAbort}>
+                <StopIcon size={18} />
                 Abort
               </button>
             </>
           )}
 
           {session.samples.length > 0 && canShareCsv && (
-            <button className="btn primary cal-btn-lg" onClick={() => void handleShareCsv()}>
+            <button
+              type="button"
+              className="md-btn md-btn-filled lg"
+              onClick={() => void handleShareCsv()}
+            >
+              <ShareIcon size={18} />
               Share CSV ({session.samples.length.toLocaleString()})
             </button>
           )}
 
           {session.samples.length > 0 && (
-            <button className="btn cal-btn-lg" onClick={handleDownloadCsv}>
+            <button type="button" className="md-btn md-btn-tonal lg" onClick={handleDownloadCsv}>
+              <DownloadIcon size={18} />
               Download CSV ({session.samples.length.toLocaleString()})
             </button>
           )}
         </div>
 
         {/* Bike-Readable Live Telemetry */}
-        <div className="cal-telemetry-grid">
-          <div className="metric">
-            <div className="metric-label">Live Speed</div>
-            <div className="metric-value cal-metric-xl" style={{ color: '#4ade80' }}>
+        <div className="md-cal-telemetry-grid">
+          <div className="md-metric">
+            <div className="md-metric-label">Live Speed</div>
+            <div className="md-metric-value md-cal-metric-xl tone-success">
               {liveSpeedMph !== null ? liveSpeedMph.toFixed(1) : '—'}
-              <span className="unit"> mph</span>
+              <span className="md-unit"> mph</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               {telemetry.speedMps !== undefined ? `${telemetry.speedMps.toFixed(2)} m/s` : '—'}
               {currentStep?.targetSpeedMph !== undefined
                 ? ` · Target ${currentStep.targetSpeedMph} mph`
@@ -651,28 +741,28 @@ export function CalibrationLabView({
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Trainer Watts</div>
-            <div className="metric-value cal-metric-xl" style={{ color: '#38bdf8' }}>
+          <div className="md-metric">
+            <div className="md-metric-label">Trainer Watts</div>
+            <div className="md-metric-value md-cal-metric-xl tone-primary">
               {telemetry.instantPowerW !== undefined ? telemetry.instantPowerW : '—'}
-              <span className="unit"> W</span>
+              <span className="md-unit"> W</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               {wattsDelta !== null
                 ? `PM Δ ${wattsDelta >= 0 ? '+' : ''}${wattsDelta} W`
                 : 'Roller reported power'}
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Reference PM Watts</div>
-            <div className="metric-value cal-metric-xl" style={{ color: '#c084fc' }}>
+          <div className="md-metric">
+            <div className="md-metric-label">Reference PM Watts</div>
+            <div className="md-metric-value md-cal-metric-xl tone-tertiary">
               {powerMeterTelemetry?.instantPowerW !== undefined
                 ? powerMeterTelemetry.instantPowerW
                 : '—'}
-              <span className="unit"> W</span>
+              <span className="md-unit"> W</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               Cadence:{' '}
               {powerMeterTelemetry?.cadenceRpm !== undefined
                 ? `${powerMeterTelemetry.cadenceRpm} rpm`
@@ -680,13 +770,13 @@ export function CalibrationLabView({
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Servo (Actual / Target)</div>
-            <div className="metric-value cal-metric-xl" style={{ color: '#f59e0b' }}>
+          <div className="md-metric">
+            <div className="md-metric-label">Servo (Actual / Target)</div>
+            <div className="md-metric-value md-cal-metric-xl tone-warning">
               {extraInfo ? extraInfo.servoPosition : '—'}
-              <span className="unit"> / {currentStep ? currentStep.targetServo : '—'}</span>
+              <span className="md-unit"> / {currentStep ? currentStep.targetServo : '—'}</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               {servoDelta === null
                 ? 'Waiting for extra info'
                 : servoDelta <= 15
@@ -695,13 +785,13 @@ export function CalibrationLabView({
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">PCB Temp &amp; Ticks</div>
-            <div className="metric-value cal-metric-xl">
+          <div className="md-metric">
+            <div className="md-metric-label">PCB Temp &amp; Ticks</div>
+            <div className="md-metric-value md-cal-metric-xl">
               {extraInfo ? `${extraInfo.temperature}` : '—'}
-              <span className="unit"> °C</span>
+              <span className="md-unit"> °C</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               Flywheel: {extraInfo ? extraInfo.flywheelRevs : '—'}
             </div>
           </div>
@@ -709,15 +799,15 @@ export function CalibrationLabView({
       </section>
 
       {/* Step Schedule */}
-      <section className="card">
-        <div className="card-header">
+      <section className="md-card">
+        <div className="md-card-header">
           <h2>Protocol Steps ({totalSteps})</h2>
-          <span className="muted">
+          <span className="md-muted">
             Automatic servo positioning &amp; phase-labeled 4 Hz CSV logging
           </span>
         </div>
 
-        <div className="cal-step-list">
+        <div className="md-step-list">
           {activeProtocol.steps.map((step, idx) => {
             const isCurrent = isSessionActive && idx === session.stepIndex;
             const isDone =
@@ -725,11 +815,11 @@ export function CalibrationLabView({
             return (
               <div
                 key={step.id}
-                className={`cal-step-row ${isCurrent ? 'active' : isDone ? 'done' : ''}`}
+                className={`md-step-row ${isCurrent ? 'active' : isDone ? 'done' : ''}`}
               >
-                <span className="cal-step-num">{idx + 1}</span>
-                <span className="cal-step-title">{step.title}</span>
-                <span className="cal-step-meta">
+                <span className="md-step-num">{idx + 1}</span>
+                <span className="md-step-title">{step.title}</span>
+                <span className="md-step-meta">
                   Servo {step.targetServo} ·{' '}
                   {step.durationSec !== undefined
                     ? `${step.durationSec}s`

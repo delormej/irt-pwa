@@ -54,8 +54,8 @@ export default defineConfig({
         name: 'Inside Ride ANT+ Bench',
         short_name: 'IRT Bench',
         description: 'WebUSB ANT+ servo control, telemetry, and calibration tool for Inside Ride rollers.',
-        theme_color: '#0f172a',
-        background_color: '#0f172a',
+        theme_color: '#f5fafb',
+        background_color: '#f5fafb',
         display: 'standalone',
         orientation: 'any',
         icons: [
