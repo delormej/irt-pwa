@@ -462,19 +462,19 @@ export function useAntDevice() {
         return;
       }
 
+      // Ignore trainer-channel pages when no roller is connected (e.g., stray broadcasts or stale packets).
+      const dev = activeDeviceRef.current;
+      if (!dev) return;
+
       // Any non-extended page on the open trainer channel proves the device is alive.
-      if (activeDeviceRef.current) {
-        lastRxMsRef.current = Date.now();
-        channelClosedRef.current = false;
-        if (deviceConnectionStateRef.current !== 'connected') {
-          const wasLost = deviceConnectionStateRef.current === 'lost';
-          deviceConnectionStateRef.current = 'connected';
-          setDeviceConnectionState('connected');
-          if (wasLost) {
-            setStatusMessage(
-              `Reconnected to device ${activeDeviceRef.current.deviceId || 'wildcard'}.`,
-            );
-          }
+      lastRxMsRef.current = Date.now();
+      channelClosedRef.current = false;
+      if (deviceConnectionStateRef.current !== 'connected') {
+        const wasLost = deviceConnectionStateRef.current === 'lost';
+        deviceConnectionStateRef.current = 'connected';
+        setDeviceConnectionState('connected');
+        if (wasLost) {
+          setStatusMessage(`Reconnected to device ${dev.deviceId || 'wildcard'}.`);
         }
       }
 
@@ -537,25 +537,22 @@ export function useAntDevice() {
         return;
       }
 
-      const dev = activeDeviceRef.current;
-      if (dev) {
-        const t = decodeTrainerTelemetry(data, dev.deviceType);
-        if (Object.keys(t).length > 0) {
-          if (t.elapsedTimeRaw !== undefined) {
-            accumElapsedQtrRef.current += accumulateRollover8(
-              prevElapsedRawRef.current,
-              t.elapsedTimeRaw,
-            );
-            prevElapsedRawRef.current = t.elapsedTimeRaw;
-          }
-          if (t.distanceRaw !== undefined) {
-            accumDistMetersRef.current += accumulateRollover8(prevDistRawRef.current, t.distanceRaw);
-            prevDistRawRef.current = t.distanceRaw;
-          }
-          latestTelemetryRef.current = { ...latestTelemetryRef.current, ...t };
-          setTelemetry(latestTelemetryRef.current);
-          recordRidePoint(Date.now());
+      const t = decodeTrainerTelemetry(data, dev.deviceType);
+      if (Object.keys(t).length > 0) {
+        if (t.elapsedTimeRaw !== undefined) {
+          accumElapsedQtrRef.current += accumulateRollover8(
+            prevElapsedRawRef.current,
+            t.elapsedTimeRaw,
+          );
+          prevElapsedRawRef.current = t.elapsedTimeRaw;
         }
+        if (t.distanceRaw !== undefined) {
+          accumDistMetersRef.current += accumulateRollover8(prevDistRawRef.current, t.distanceRaw);
+          prevDistRawRef.current = t.distanceRaw;
+        }
+        latestTelemetryRef.current = { ...latestTelemetryRef.current, ...t };
+        setTelemetry(latestTelemetryRef.current);
+        recordRidePoint(Date.now());
       }
     },
     [getSessionMetadata, recordRidePoint],
@@ -628,6 +625,27 @@ export function useAntDevice() {
     [getSessionMetadata],
   );
 
+  const clearRollerData = useCallback(() => {
+    latestExtraRef.current = null;
+    setExtraInfo(null);
+    latestTelemetryRef.current = {};
+    setTelemetry({});
+    productInfoRef.current = null;
+    setProductInfo(null);
+    manufacturerInfoRef.current = null;
+    setManufacturerInfo(null);
+    batteryStatusRef.current = null;
+    setBatteryStatus(null);
+    legacyCalRef.current = {};
+    setLegacyCal({});
+    fecSettingsRef.current = null;
+    setFecSettings(null);
+    fecUserConfigRef.current = null;
+    setFecUserConfig(null);
+    fecPowerAdjustRef.current = null;
+    setFecPowerAdjust(null);
+  }, []);
+
   const connectStick = useCallback(async () => {
     setError(null);
     setBusy(true);
@@ -692,6 +710,7 @@ export function useAntDevice() {
         pmConnectionStateRef.current = 'disconnected';
         setPowerMeterConnectionState('disconnected');
         setPowerMeterTelemetry(null);
+        clearRollerData();
         setStatusMessage(`USB stick disconnected${reason ? `: ${reason}` : ''}`);
       };
 
@@ -699,13 +718,20 @@ export function useAntDevice() {
       stickRef.current = stick;
       setStickConnected(true);
       setStickName(stick.productName);
-      setStatusMessage(`Connected to ${stick.productName}. Ready to scan.`);
+      clearRollerData();
+      setDiscovered([]);
+      await stick.startScan();
+      scanningRef.current = true;
+      setScanning(true);
+      setStatusMessage(
+        `Connected to ${stick.productName}. Scanning for ANT+ devices… spin rollers or pedals to wake if asleep.`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [buildPacketContext, handlePage]);
+  }, [buildPacketContext, clearRollerData, handlePage]);
 
   const disconnectStick = useCallback(async () => {
     setBusy(true);
@@ -735,11 +761,12 @@ export function useAntDevice() {
       pmConnectionStateRef.current = 'disconnected';
       setPowerMeterConnectionState('disconnected');
       setPowerMeterTelemetry(null);
+      clearRollerData();
       setStatusMessage('Disconnected.');
     } finally {
       setBusy(false);
     }
-  }, [stopRecording]);
+  }, [clearRollerData, stopRecording]);
 
   const startScan = useCallback(async () => {
     const stick = stickRef.current;
@@ -763,6 +790,7 @@ export function useAntDevice() {
       pmConnectionStateRef.current = 'disconnected';
       setPowerMeterConnectionState('disconnected');
       setPowerMeterTelemetry(null);
+      clearRollerData();
       setDiscovered([]);
       await stick.startScan();
       scanningRef.current = true;
@@ -773,7 +801,7 @@ export function useAntDevice() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [clearRollerData]);
 
   const stopScan = useCallback(async () => {
     const stick = stickRef.current;
@@ -798,15 +826,12 @@ export function useAntDevice() {
       setDeviceConnectionState('disconnected');
       await stick.closeChannel(ANT_CHANNEL_TRAINER);
       setActiveDevice(null);
-      setExtraInfo(null);
-      latestExtraRef.current = null;
-      latestTelemetryRef.current = {};
-      setTelemetry({});
+      clearRollerData();
       setStatusMessage('Disconnected from roller. Ready to scan or connect.');
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [clearRollerData]);
 
   const connectDevice = useCallback(
     async (deviceId: number, deviceType: number) => {
