@@ -940,15 +940,17 @@ export function App() {
                             </div>
                           ) : (
                             <div className="md-row">
-                              <button
-                                type="button"
-                                className="md-btn md-btn-filled sm"
-                                onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
-                                disabled={ant.busy}
-                              >
-                                Connect Roller
-                              </button>
-                              {d.deviceType === DeviceType.BIKE_POWER && (
+                              {!ant.activeDevice && (
+                                <button
+                                  type="button"
+                                  className="md-btn md-btn-filled sm"
+                                  onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                                  disabled={ant.busy}
+                                >
+                                  Connect Roller
+                                </button>
+                              )}
+                              {d.deviceType === DeviceType.BIKE_POWER && !ant.powerMeterDevice && (
                                 <button
                                   type="button"
                                   className="md-btn md-btn-tonal sm"
@@ -990,7 +992,12 @@ export function App() {
                       type="button"
                       className="md-btn md-btn-tonal sm"
                       onClick={() => void ant.connectDevice(Number(manualId) || 0, manualType)}
-                      disabled={!ant.stickConnected || ant.busy}
+                      disabled={!ant.stickConnected || ant.busy || Boolean(ant.activeDevice)}
+                      title={
+                        ant.activeDevice
+                          ? 'Disconnect the current roller before connecting another'
+                          : undefined
+                      }
                     >
                       Connect
                     </button>
@@ -1012,8 +1019,12 @@ export function App() {
                       type="button"
                       className="md-btn md-btn-tonal sm"
                       onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
-                      disabled={!ant.stickConnected || ant.busy}
-                      title="Open ANT+ Channel 1 for an external Bike Power meter"
+                      disabled={!ant.stickConnected || ant.busy || Boolean(ant.powerMeterDevice)}
+                      title={
+                        ant.powerMeterDevice
+                          ? 'Unpair the current power meter before pairing another'
+                          : 'Open ANT+ Channel 1 for an external Bike Power meter'
+                      }
                     >
                       Pair PM
                     </button>

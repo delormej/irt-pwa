@@ -199,8 +199,20 @@ export class WebUsbAntStick {
     const state = this.channels.get(channel);
     if (!state) return;
     if (state.open) {
+      // CLOSE_CHANNEL (0x4C) is asynchronous in ANT: the channel is not actually closed
+      // (and UNASSIGN_CHANNEL will fail with 0x15) until EVENT_CHANNEL_CLOSED (0x07) arrives.
+      const closedWaiter = this.waitForFrame(
+        (f) =>
+          f.msgId === AntMsgId.CHANNEL_RESPONSE &&
+          f.payload[0] === channel &&
+          f.payload[1] === 0x01 &&
+          f.payload[2] === AntEventCode.EVENT_CHANNEL_CLOSED,
+        1500,
+        'EVENT_CHANNEL_CLOSED',
+      ).catch(() => null);
       try {
         await this.sendCommand(AntMsgId.CLOSE_CHANNEL, [channel], 1000);
+        await closedWaiter;
       } catch {
         // Ignore if already closed
       }
@@ -217,6 +229,34 @@ export class WebUsbAntStick {
     this.channels.delete(channel);
   }
 
+  private async assignChannelSafe(channel: number, channelType: number): Promise<void> {
+    try {
+      await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [channel, channelType, 0x00]);
+    } catch (err) {
+      // If the channel was still assigned on the stick (0x15 CHANNEL_IN_WRONG_STATE),
+      // force-close/unassign and retry once.
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('0x15')) throw err;
+      try {
+        const closedWaiter = this.waitForFrame(
+          (f) =>
+            f.msgId === AntMsgId.CHANNEL_RESPONSE &&
+            f.payload[0] === channel &&
+            f.payload[1] === 0x01 &&
+            f.payload[2] === AntEventCode.EVENT_CHANNEL_CLOSED,
+          1000,
+        ).catch(() => null);
+        await this.sendCommand(AntMsgId.CLOSE_CHANNEL, [channel], 500).catch(() => {});
+        await closedWaiter;
+        await this.sendCommand(AntMsgId.UNASSIGN_CHANNEL, [channel], 500).catch(() => {});
+      } catch {
+        // Best effort cleanup before retry
+      }
+      await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [channel, channelType, 0x00]);
+    }
+    this.channels.set(channel, { assigned: true, open: false });
+  }
+
   async closeAllChannels(): Promise<void> {
     const channelIds = Array.from(this.channels.keys());
     for (const ch of channelIds) {
@@ -227,12 +267,7 @@ export class WebUsbAntStick {
   async startScan(): Promise<void> {
     // ANT RX Scan Mode requires all other channels to be closed first.
     await this.closeAllChannels();
-    await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [
-      ANT_CHANNEL_TRAINER,
-      AntChannelType.UNIDIRECTIONAL_RECEIVE_ONLY,
-      0x00,
-    ]);
-    this.channels.set(ANT_CHANNEL_TRAINER, { assigned: true, open: false });
+    await this.assignChannelSafe(ANT_CHANNEL_TRAINER, AntChannelType.UNIDIRECTIONAL_RECEIVE_ONLY);
     await this.sendCommand(AntMsgId.CHANNEL_ID, [ANT_CHANNEL_TRAINER, 0x00, 0x00, 0x00, 0x00]);
     await this.sendCommand(AntMsgId.CHANNEL_RF_FREQ, [ANT_CHANNEL_TRAINER, ANTPLUS_RF_FREQ]);
     try {
@@ -271,12 +306,7 @@ export class WebUsbAntStick {
       await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x00]);
       this.extRxMode = 'none';
     }
-    await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [
-      channel,
-      AntChannelType.BIDIRECTIONAL_RECEIVE,
-      0x00,
-    ]);
-    this.channels.set(channel, { assigned: true, open: false });
+    await this.assignChannelSafe(channel, AntChannelType.BIDIRECTIONAL_RECEIVE);
     await this.sendCommand(AntMsgId.CHANNEL_ID, [
       channel,
       deviceId & 0xff,
