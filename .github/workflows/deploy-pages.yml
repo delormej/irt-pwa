@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  repository_dispatch:
+    types: [irt-release]
 
 permissions:
   contents: read
@@ -28,6 +30,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Mirror DFU firmware releases from delormej/irt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/fetch-github-releases.mjs
       - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

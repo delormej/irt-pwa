@@ -15,6 +15,15 @@ import {
 } from './ant/settingsBackup';
 import { DfuPackage, parseDfuFile } from './dfu/dfuPackage';
 import {
+  downloadGithubDfuAsset,
+  fetchGithubDfuReleases,
+  formatBytes,
+  GithubAssetCorsError,
+  GithubDfuRelease,
+  IRT_GITHUB_SLUG,
+  IRT_RELEASES_PAGE_URL,
+} from './dfu/githubReleases';
+import {
   DfuProgress,
   flashNordicLegacyDfu,
   isWebBluetoothSupported,
@@ -85,14 +94,87 @@ export function App() {
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // BLE DFU firmware update state (bootloader v1.3+ custom Inside Ride UUID)
+  const [dfuSource, setDfuSource] = useState<'local' | 'github'>('local');
   const [dfuPackage, setDfuPackage] = useState<DfuPackage | null>(null);
   const [dfuFlashing, setDfuFlashing] = useState(false);
   const [dfuProgress, setDfuProgress] = useState<DfuProgress | null>(null);
   const [dfuError, setDfuError] = useState<string | null>(null);
+  const [dfuFallbackUrl, setDfuFallbackUrl] = useState<string | null>(null);
+  const [ghReleases, setGhReleases] = useState<GithubDfuRelease[]>([]);
+  const [ghReleasesLoaded, setGhReleasesLoaded] = useState(false);
+  const [ghLoadingList, setGhLoadingList] = useState(false);
+  const [ghDownloading, setGhDownloading] = useState(false);
+  const [ghWarning, setGhWarning] = useState<string | null>(null);
+  const [selectedReleaseTag, setSelectedReleaseTag] = useState('');
+  const [selectedAssetName, setSelectedAssetName] = useState('');
   const webBleSupported = isWebBluetoothSupported();
+
+  const selectedGhRelease =
+    ghReleases.find((r) => r.tagName === selectedReleaseTag) ?? ghReleases[0] ?? null;
+  const selectedGhAsset =
+    selectedGhRelease?.assets.find((a) => a.name === selectedAssetName) ??
+    selectedGhRelease?.assets[0] ??
+    null;
+
+  const loadGithubReleases = async () => {
+    setGhLoadingList(true);
+    setDfuError(null);
+    setDfuFallbackUrl(null);
+    setGhWarning(null);
+    try {
+      const result = await fetchGithubDfuReleases();
+      setGhReleases(result.releases);
+      setGhReleasesLoaded(true);
+      if (result.warning) setGhWarning(result.warning);
+      if (result.releases.length > 0) {
+        const firstRel = result.releases[0];
+        setSelectedReleaseTag((prev) =>
+          result.releases.some((r) => r.tagName === prev) ? prev : firstRel.tagName,
+        );
+        setSelectedAssetName((prev) => {
+          const activeRel = result.releases.find((r) => r.tagName === selectedReleaseTag) ?? firstRel;
+          return activeRel.assets.some((a) => a.name === prev)
+            ? prev
+            : (activeRel.assets[0]?.name ?? '');
+        });
+      }
+    } catch (err) {
+      setGhReleasesLoaded(true);
+      setDfuError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGhLoadingList(false);
+    }
+  };
+
+  useEffect(() => {
+    if (dfuSource === 'github' && !ghReleasesLoaded && !ghLoadingList) {
+      void loadGithubReleases();
+    }
+  }, [dfuSource, ghReleasesLoaded, ghLoadingList]);
+
+  const handleLoadGithubAsset = async () => {
+    if (!selectedGhRelease || !selectedGhAsset) return;
+    setDfuError(null);
+    setDfuFallbackUrl(null);
+    setDfuProgress(null);
+    setGhDownloading(true);
+    try {
+      const parsed = await downloadGithubDfuAsset(selectedGhRelease, selectedGhAsset);
+      setDfuPackage(parsed);
+    } catch (err) {
+      setDfuPackage(null);
+      if (err instanceof GithubAssetCorsError) {
+        setDfuFallbackUrl(err.browserDownloadUrl);
+      }
+      setDfuError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGhDownloading(false);
+    }
+  };
 
   const handleDfuFileChange = async (file: File | null) => {
     setDfuError(null);
+    setDfuFallbackUrl(null);
     setDfuProgress(null);
     if (!file) {
       setDfuPackage(null);
@@ -1411,18 +1493,151 @@ export function App() {
             </div>
           )}
 
-          {dfuError && <div className="banner error">{dfuError}</div>}
+          {dfuError && (
+            <div className="banner error">
+              <div>{dfuError}</div>
+              {dfuFallbackUrl && (
+                <div style={{ marginTop: 6 }}>
+                  <a
+                    href={dfuFallbackUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--accent)', fontWeight: 600 }}
+                  >
+                    Download .zip directly from GitHub
+                  </a>{' '}
+                  and then switch to <strong>Local File</strong> to load it.
+                </div>
+              )}
+            </div>
+          )}
+
+          {ghWarning && dfuSource === 'github' && <div className="banner">{ghWarning}</div>}
 
           <div className="row">
-            <input
-              type="file"
-              accept=".zip,.bin"
-              disabled={dfuFlashing}
-              onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
-            />
+            <button
+              className={`btn sm ${dfuSource === 'local' ? 'primary' : ''}`}
+              disabled={dfuFlashing || ghDownloading}
+              onClick={() => {
+                setDfuSource('local');
+                setDfuError(null);
+                setDfuFallbackUrl(null);
+              }}
+            >
+              Local File
+            </button>
+            <button
+              className={`btn sm ${dfuSource === 'github' ? 'primary' : ''}`}
+              disabled={dfuFlashing || ghDownloading}
+              onClick={() => setDfuSource('github')}
+            >
+              GitHub Releases ({IRT_GITHUB_SLUG})
+            </button>
+            {dfuSource === 'github' && (
+              <>
+                <button
+                  className="btn sm"
+                  disabled={ghLoadingList || ghDownloading || dfuFlashing}
+                  onClick={() => void loadGithubReleases()}
+                >
+                  {ghLoadingList ? 'Checking…' : 'Refresh'}
+                </button>
+                <a
+                  href={IRT_RELEASES_PAGE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="muted"
+                  style={{ fontSize: '0.82rem' }}
+                >
+                  View releases ↗
+                </a>
+              </>
+            )}
+          </div>
+
+          {dfuSource === 'local' ? (
+            <div className="row">
+              <input
+                type="file"
+                accept=".zip,.bin"
+                disabled={dfuFlashing}
+                onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
+              />
+            </div>
+          ) : ghLoadingList && ghReleases.length === 0 ? (
+            <div className="muted">Fetching releases from github.com/{IRT_GITHUB_SLUG}…</div>
+          ) : ghReleases.length === 0 ? (
+            <div className="muted">
+              No published releases with <code>.zip</code> DFU binaries found in{' '}
+              <a
+                href={IRT_RELEASES_PAGE_URL}
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: 'var(--accent)' }}
+              >
+                github.com/{IRT_GITHUB_SLUG}/releases
+              </a>
+              .
+            </div>
+          ) : (
+            <div className="row">
+              <select
+                value={selectedGhRelease?.tagName ?? ''}
+                disabled={ghDownloading || dfuFlashing}
+                onChange={(e) => {
+                  const nextTag = e.target.value;
+                  setSelectedReleaseTag(nextTag);
+                  const nextRel = ghReleases.find((r) => r.tagName === nextTag);
+                  setSelectedAssetName(nextRel?.assets[0]?.name ?? '');
+                }}
+              >
+                {ghReleases.map((rel) => {
+                  const dateTag = rel.publishedAt ? ` · ${rel.publishedAt.slice(0, 10)}` : '';
+                  const preTag = rel.prerelease ? ' (pre-release)' : '';
+                  const label =
+                    rel.name && rel.name !== rel.tagName
+                      ? `${rel.tagName} — ${rel.name}${dateTag}${preTag}`
+                      : `${rel.tagName}${dateTag}${preTag}`;
+                  return (
+                    <option key={rel.tagName} value={rel.tagName}>
+                      {label}
+                    </option>
+                  );
+                })}
+              </select>
+
+              {selectedGhRelease && selectedGhRelease.assets.length > 1 ? (
+                <select
+                  value={selectedGhAsset?.name ?? ''}
+                  disabled={ghDownloading || dfuFlashing}
+                  onChange={(e) => setSelectedAssetName(e.target.value)}
+                >
+                  {selectedGhRelease.assets.map((asset) => (
+                    <option key={asset.name} value={asset.name}>
+                      {asset.name} ({formatBytes(asset.size)})
+                    </option>
+                  ))}
+                </select>
+              ) : selectedGhAsset ? (
+                <span className="muted" style={{ fontSize: '0.85rem' }}>
+                  <code>{selectedGhAsset.name}</code> ({formatBytes(selectedGhAsset.size)})
+                </span>
+              ) : null}
+
+              <button
+                className="btn primary sm"
+                disabled={!selectedGhAsset || ghDownloading || dfuFlashing}
+                onClick={() => void handleLoadGithubAsset()}
+              >
+                {ghDownloading ? 'Downloading…' : 'Load .zip'}
+              </button>
+            </div>
+          )}
+
+          <div className="row">
             <button
               className="btn danger sm"
-              disabled={!ant.activeDevice || ant.busy || dfuFlashing}
+              disabled={!ant.activeDevice || ant.busy || dfuFlashing || ghDownloading}
               onClick={() => {
                 if (
                   window.confirm(
@@ -1437,7 +1652,7 @@ export function App() {
             </button>
             <button
               className="btn primary sm"
-              disabled={!dfuPackage || !webBleSupported || dfuFlashing}
+              disabled={!dfuPackage || !webBleSupported || dfuFlashing || ghDownloading}
               onClick={() => void handleFlashDfu()}
             >
               {dfuFlashing ? 'Flashing…' : '2. Connect BLE & Flash'}
