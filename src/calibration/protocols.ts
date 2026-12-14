@@ -1,7 +1,8 @@
 import { SERVO_LIMITS } from '../ant/irtProtocol';
 
 export const MPS_TO_MPH = 2.23693629;
-export const DEFAULT_THERMAL_SERVO = 1050;
+export const DEFAULT_THERMAL_SERVO = 1150;
+export const DEFAULT_THERMAL_SPEED_MPH = 15;
 export const DEFAULT_THERMAL_DURATION_MIN = 15;
 
 export type CalibrationProtocolId =
@@ -38,8 +39,10 @@ export interface CalibrationStep {
 }
 
 export interface CalibrationProtocolConfig {
-  /** Thermal soak servo position (default 1050, clamped to 800..2000) */
+  /** Thermal soak servo position (default 1150, clamped to 800..2000) */
   thermalServo?: number;
+  /** Thermal soak steady target speed in mph (default 15, clamped to 10..28) */
+  thermalSpeedMph?: number;
   /** Thermal soak steady-state duration in minutes (default 15, clamped to 1..60) */
   thermalDurationMin?: number;
   /** Include optional 1450 low-resistance servo check in speed_sweep (default false) */
@@ -199,6 +202,9 @@ function buildThermalSoakProtocol(config?: CalibrationProtocolConfig): Calibrati
   const thermalServo = Math.round(
     clamp(config?.thermalServo ?? DEFAULT_THERMAL_SERVO, SERVO_LIMITS.MAX_RESISTANCE, SERVO_LIMITS.PARKED_OFF),
   );
+  const thermalSpeedMph = Math.round(
+    clamp(config?.thermalSpeedMph ?? DEFAULT_THERMAL_SPEED_MPH, 10, 28),
+  );
   const thermalDurationMin = Math.round(
     clamp(config?.thermalDurationMin ?? DEFAULT_THERMAL_DURATION_MIN, 1, 60),
   );
@@ -208,10 +214,10 @@ function buildThermalSoakProtocol(config?: CalibrationProtocolConfig): Calibrati
     {
       id: `thermal_hold_${thermalServo}`,
       phase: 'hold',
-      title: `Heat-Soak · Servo ${thermalServo} (${thermalDurationMin} min)`,
-      instruction: 'HOLD 20 MPH STEADY',
+      title: `Heat-Soak · Servo ${thermalServo} @ ${thermalSpeedMph} mph (${thermalDurationMin} min)`,
+      instruction: `HOLD ${thermalSpeedMph} MPH STEADY`,
       targetServo: thermalServo,
-      targetSpeedMph: 20,
+      targetSpeedMph: thermalSpeedMph,
       speedToleranceMph: 1.5,
       durationSec: thermalDurationMin * 60,
     },
@@ -232,7 +238,7 @@ function buildThermalSoakProtocol(config?: CalibrationProtocolConfig): Calibrati
     name: 'Thermal Heat-Soak (Drum Drift)',
     shortName: 'Thermal Soak',
     estimatedMinutes: thermalDurationMin + 3,
-    description: `Cold-drum start at servo ${thermalServo}: ${thermalDurationMin} min steady hold at ~20 mph, then 3 min cool-down at 2000.`,
+    description: `Cold-drum start at servo ${thermalServo}: ${thermalDurationMin} min steady hold at ~${thermalSpeedMph} mph (~230–250 W), then 3 min cool-down at 2000.`,
     purpose:
       'Quantifies drum thermal power drift %, PCB temperature sensor lag, and fits thermal ODE parameters.',
     steps,

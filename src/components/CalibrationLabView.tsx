@@ -10,6 +10,7 @@ import {
   CalibrationProtocolId,
   DEFAULT_THERMAL_DURATION_MIN,
   DEFAULT_THERMAL_SERVO,
+  DEFAULT_THERMAL_SPEED_MPH,
   MPS_TO_MPH,
   buildAllProtocols,
   buildProtocol,
@@ -82,6 +83,7 @@ export function CalibrationLabView({
 }: CalibrationLabViewProps) {
   const [selectedProtocolId, setSelectedProtocolId] = useState<CalibrationProtocolId>('full_suite');
   const [thermalServo, setThermalServo] = useState<number>(DEFAULT_THERMAL_SERVO);
+  const [thermalSpeedMph, setThermalSpeedMph] = useState<number>(DEFAULT_THERMAL_SPEED_MPH);
   const [thermalDurationMin, setThermalDurationMin] = useState<number>(
     DEFAULT_THERMAL_DURATION_MIN,
   );
@@ -94,10 +96,11 @@ export function CalibrationLabView({
   const protocolConfig = useMemo(
     () => ({
       thermalServo,
+      thermalSpeedMph,
       thermalDurationMin,
       includeLowResCheck,
     }),
-    [thermalServo, thermalDurationMin, includeLowResCheck],
+    [thermalServo, thermalSpeedMph, thermalDurationMin, includeLowResCheck],
   );
 
   const allProtocols = useMemo(() => buildAllProtocols(protocolConfig), [protocolConfig]);
@@ -439,6 +442,21 @@ export function CalibrationLabView({
                 value={thermalServo}
                 disabled={isSessionActive}
                 onChange={(e) => setThermalServo(Number(e.target.value) || DEFAULT_THERMAL_SERVO)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="thermal-speed-input">Thermal Target Speed (mph)</label>
+              <input
+                id="thermal-speed-input"
+                type="number"
+                min={10}
+                max={28}
+                step={1}
+                value={thermalSpeedMph}
+                disabled={isSessionActive}
+                onChange={(e) =>
+                  setThermalSpeedMph(Number(e.target.value) || DEFAULT_THERMAL_SPEED_MPH)
+                }
               />
             </div>
             <div className="field">
