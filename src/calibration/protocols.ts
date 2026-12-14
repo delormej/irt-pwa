@@ -4,7 +4,12 @@ export const MPS_TO_MPH = 2.23693629;
 export const DEFAULT_THERMAL_SERVO = 1050;
 export const DEFAULT_THERMAL_DURATION_MIN = 15;
 
-export type CalibrationProtocolId = 'coastdown' | 'speed_sweep' | 'sprints' | 'thermal_soak';
+export type CalibrationProtocolId =
+  | 'full_suite'
+  | 'coastdown'
+  | 'speed_sweep'
+  | 'sprints'
+  | 'thermal_soak';
 
 export type CalibrationPhase =
   | 'spinup'
@@ -75,7 +80,7 @@ function buildCoastdownProtocol(): CalibrationProtocol {
       title: `Mag OFF Coastdown ${i}/3`,
       instruction: 'STOP PEDALING & COAST',
       targetServo: SERVO_LIMITS.PARKED_OFF,
-      targetMaxSpeedMph: 5,
+      targetMaxSpeedMph: 8,
     });
   }
 
@@ -95,7 +100,7 @@ function buildCoastdownProtocol(): CalibrationProtocol {
       title: `Mag 1100 Coastdown ${i}/2`,
       instruction: 'STOP PEDALING & COAST',
       targetServo: 1100,
-      targetMaxSpeedMph: 5,
+      targetMaxSpeedMph: 8,
     });
   }
 
@@ -105,7 +110,7 @@ function buildCoastdownProtocol(): CalibrationProtocol {
     shortName: 'Coastdowns',
     estimatedMinutes: 3,
     description:
-      '3× spin-up to ≥25 mph & coast to ≤5 mph with magnet parked (2000), then 2× with magnet at 1100.',
+      '3× spin-up to ≥25 mph & coast to ≤8 mph with magnet parked (2000), then 2× with magnet at 1100.',
     purpose: 'Measures base drag/rolling resistance P_base(v) and effective rotational mass M_eff.',
     steps,
   };
@@ -234,11 +239,76 @@ function buildThermalSoakProtocol(config?: CalibrationProtocolConfig): Calibrati
   };
 }
 
+function buildFullSuiteProtocol(config?: CalibrationProtocolConfig): CalibrationProtocol {
+  const coast = buildCoastdownProtocol();
+  const sweep = buildSpeedSweepProtocol(config);
+  const sprints = buildSprintsProtocol();
+  const thermal = buildThermalSoakProtocol(config);
+
+  const steps: CalibrationStep[] = [
+    ...coast.steps.map((s) => ({ ...s, id: `coastdown__${s.id}` })),
+    {
+      id: 'transition__to_speed_sweep',
+      phase: 'rest',
+      title: 'Transition · Easy Spin (15 s)',
+      instruction: 'EASY SPIN — SPEED SWEEP NEXT',
+      targetServo: SERVO_LIMITS.PARKED_OFF,
+      targetSpeedMph: 12,
+      speedToleranceMph: 4,
+      durationSec: 15,
+    },
+    ...sweep.steps.map((s) => ({ ...s, id: `speed_sweep__${s.id}` })),
+    {
+      id: 'transition__to_sprints',
+      phase: 'rest',
+      title: 'Transition · Easy Spin (20 s)',
+      instruction: 'EASY SPIN — SPRINTS NEXT',
+      targetServo: SERVO_LIMITS.PARKED_OFF,
+      targetSpeedMph: 12,
+      speedToleranceMph: 4,
+      durationSec: 20,
+    },
+    ...sprints.steps.map((s) => ({ ...s, id: `sprints__${s.id}` })),
+    {
+      id: 'transition__to_thermal',
+      phase: 'rest',
+      title: 'Transition · Easy Spin (30 s)',
+      instruction: 'EASY SPIN — THERMAL SOAK NEXT',
+      targetServo: SERVO_LIMITS.PARKED_OFF,
+      targetSpeedMph: 12,
+      speedToleranceMph: 4,
+      durationSec: 30,
+    },
+    ...thermal.steps.map((s) => ({ ...s, id: `thermal_soak__${s.id}` })),
+  ];
+
+  const estimatedMinutes =
+    coast.estimatedMinutes +
+    sweep.estimatedMinutes +
+    sprints.estimatedMinutes +
+    thermal.estimatedMinutes +
+    1;
+
+  return {
+    id: 'full_suite',
+    name: 'Full Calibration Suite (Hands-Free)',
+    shortName: 'Full Suite',
+    estimatedMinutes,
+    description:
+      'Runs Coastdowns → Speed Sweep → Sprints & Stops → Thermal Soak automatically in one continuous ride and exports a single labeled CSV.',
+    purpose:
+      'Collects all 4 calibration datasets hands-free with automatic servo control, transitions, and voice prompts.',
+    steps,
+  };
+}
+
 export function buildProtocol(
   id: CalibrationProtocolId,
   config?: CalibrationProtocolConfig,
 ): CalibrationProtocol {
   switch (id) {
+    case 'full_suite':
+      return buildFullSuiteProtocol(config);
     case 'coastdown':
       return buildCoastdownProtocol();
     case 'speed_sweep':
@@ -251,6 +321,7 @@ export function buildProtocol(
 }
 
 export const CALIBRATION_PROTOCOL_IDS: CalibrationProtocolId[] = [
+  'full_suite',
   'coastdown',
   'speed_sweep',
   'sprints',

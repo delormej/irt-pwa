@@ -78,13 +78,16 @@ export function CalibrationLabView({
   onMoveServo,
   onRecordMarker,
 }: CalibrationLabViewProps) {
-  const [selectedProtocolId, setSelectedProtocolId] = useState<CalibrationProtocolId>('coastdown');
+  const [selectedProtocolId, setSelectedProtocolId] = useState<CalibrationProtocolId>('full_suite');
   const [thermalServo, setThermalServo] = useState<number>(DEFAULT_THERMAL_SERVO);
   const [thermalDurationMin, setThermalDurationMin] = useState<number>(
     DEFAULT_THERMAL_DURATION_MIN,
   );
   const [includeLowResCheck, setIncludeLowResCheck] = useState(false);
+  const [voiceCues, setVoiceCues] = useState(true);
   const [servoError, setServoError] = useState<string | null>(null);
+  const voiceCuesRef = useRef(voiceCues);
+  voiceCuesRef.current = voiceCues;
 
   const protocolConfig = useMemo(
     () => ({
@@ -102,7 +105,7 @@ export function CalibrationLabView({
   );
 
   const [session, setSession] = useState<CalibrationSessionState>(() =>
-    createIdleSession(buildProtocol('coastdown')),
+    createIdleSession(buildProtocol('full_suite')),
   );
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -152,6 +155,29 @@ export function CalibrationLabView({
 
     if (result.marker && onRecordMarkerRef.current) {
       onRecordMarkerRef.current(result.marker.label, result.marker.details);
+    }
+
+    if (result.marker && voiceCuesRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const nextStepObj = getCurrentStep(result.state);
+      let phrase: string | null = null;
+      if (result.marker.label === 'calibration_complete') {
+        phrase = 'Calibration complete. Magnet parked.';
+      } else if (
+        (result.marker.label === 'calibration_start' ||
+          result.marker.label === 'calibration_step' ||
+          result.marker.label === 'calibration_repeat') &&
+        nextStepObj
+      ) {
+        phrase = nextStepObj.instruction.replace(/MPH/gi, 'miles per hour');
+      }
+      if (phrase) {
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
+        } catch {
+          // Ignore speech synthesis errors on unsupported browsers
+        }
+      }
     }
 
     if (result.servoCommand !== null) {
@@ -296,6 +322,14 @@ export function CalibrationLabView({
             {recording && <span className="pill ok">ANT+ Log Active (Markers Enabled)</span>}
           </div>
           <div className="row">
+            <label className="checkbox-item" title="Speak step transitions aloud so you can ride hands-free">
+              <input
+                type="checkbox"
+                checked={voiceCues}
+                onChange={(e) => setVoiceCues(e.target.checked)}
+              />
+              Voice Cues
+            </label>
             <button
               className="btn sm"
               onClick={handleDownloadCsv}
@@ -360,7 +394,7 @@ export function CalibrationLabView({
         </div>
 
         {/* Per-protocol configuration options */}
-        {selectedProtocolId === 'thermal_soak' && (
+        {(selectedProtocolId === 'full_suite' || selectedProtocolId === 'thermal_soak') && (
           <div className="cal-config-bar">
             <div className="field">
               <label htmlFor="thermal-servo-input">
@@ -395,7 +429,7 @@ export function CalibrationLabView({
           </div>
         )}
 
-        {selectedProtocolId === 'speed_sweep' && (
+        {(selectedProtocolId === 'full_suite' || selectedProtocolId === 'speed_sweep') && (
           <div className="row">
             <label className="checkbox-item">
               <input
@@ -404,7 +438,7 @@ export function CalibrationLabView({
                 disabled={isSessionActive}
                 onChange={(e) => setIncludeLowResCheck(e.target.checked)}
               />
-              Include optional servo 1450 low-resistance check (+6 steps, ~2 min)
+              Include optional servo 1450 low-resistance check (+5 steps, ~2 min)
             </label>
           </div>
         )}

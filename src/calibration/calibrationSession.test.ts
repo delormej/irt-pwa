@@ -40,13 +40,29 @@ function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): TelemetrySna
 }
 
 describe('Calibration protocols', () => {
-  it('builds all 4 protocols with non-empty steps', () => {
+  it('builds all 5 protocols (including full_suite) with non-empty steps', () => {
     const all = buildAllProtocols();
-    expect(all.map((p) => p.id)).toEqual(['coastdown', 'speed_sweep', 'sprints', 'thermal_soak']);
+    expect(all.map((p) => p.id)).toEqual([
+      'full_suite',
+      'coastdown',
+      'speed_sweep',
+      'sprints',
+      'thermal_soak',
+    ]);
     for (const proto of all) {
       expect(proto.steps.length).toBeGreaterThan(0);
       expect(proto.estimatedMinutes).toBeGreaterThan(0);
     }
+  });
+
+  it('chains all 4 protocols with transitions inside full_suite', () => {
+    const suite = buildProtocol('full_suite');
+    // 10 coastdown + 15 speed_sweep + 9 sprints + 2 thermal + 3 transitions = 39 steps
+    expect(suite.steps).toHaveLength(39);
+    expect(suite.steps[0].id.startsWith('coastdown__')).toBe(true);
+    expect(suite.steps.some((s) => s.id.startsWith('speed_sweep__'))).toBe(true);
+    expect(suite.steps.some((s) => s.id.startsWith('sprints__'))).toBe(true);
+    expect(suite.steps.some((s) => s.id.startsWith('thermal_soak__'))).toBe(true);
   });
 
   it('defines coastdown with 3x mag-off (2000) and 2x mag-1100 spinup+coastdown pairs', () => {
@@ -60,7 +76,7 @@ describe('Calibration protocols', () => {
       expect(proto.steps[i].targetMinSpeedMph).toBe(25);
       expect(proto.steps[i + 1].phase).toBe('coastdown');
       expect(proto.steps[i + 1].targetServo).toBe(SERVO_LIMITS.PARKED_OFF);
-      expect(proto.steps[i + 1].targetMaxSpeedMph).toBe(5);
+      expect(proto.steps[i + 1].targetMaxSpeedMph).toBe(8);
     }
 
     // Last 4 steps (2 pairs): servo 1100
@@ -155,8 +171,8 @@ describe('Calibration session state machine', () => {
     const t3 = tickSession(t2.state, 15_000, makeTelemetry({ rollerSpeedMps: 12 / MPS_TO_MPH }));
     expect(t3.state.stepIndex).toBe(1);
 
-    // Coasting drops <= 5 mph -> advances to step 2 (spinup #2)
-    const t4 = tickSession(t3.state, 20_000, makeTelemetry({ rollerSpeedMps: 4.8 / MPS_TO_MPH }));
+    // Coasting drops <= 8 mph -> advances to step 2 (spinup #2)
+    const t4 = tickSession(t3.state, 20_000, makeTelemetry({ rollerSpeedMps: 7.8 / MPS_TO_MPH }));
     expect(t4.state.stepIndex).toBe(2);
     expect(t4.state.completedSteps).toBe(2);
 
