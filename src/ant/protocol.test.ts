@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AntFrameParser, AntMsgId, buildAntFrame } from './framer';
+import { parseExtendedRxDevice } from './webusbAnt';
 import {
   buildSettingsBackup,
   formatBackupSummary,
@@ -224,5 +225,73 @@ describe('Settings JSON backup & restore', () => {
     expect(() =>
       parseSettingsBackup(JSON.stringify({ schemaVersion: 1, profile: 'fec', fec: {} })),
     ).toThrow();
+  });
+});
+
+describe('parseExtendedRxDevice', () => {
+  const baseHeader = [0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+  it('parses Channel ID without RSSI when flag is 0x80', () => {
+    // deviceId = 28476 (0x6F3C -> LE 0x3C, 0x6F), deviceType = 0x11, transType = 0x05
+    const payload = new Uint8Array([...baseHeader, 0x80, 0x3c, 0x6f, 0x11, 0x05]);
+    const dev = parseExtendedRxDevice(payload, 1234);
+    expect(dev).toEqual({
+      deviceId: 28476,
+      deviceType: 0x11,
+      transmissionType: 0x05,
+      lastSeenMs: 1234,
+    });
+  });
+
+  it('parses Channel ID and signed dBm RSSI when flag is 0xC0', () => {
+    // -54 dBm = 0xCA (202 - 256 = -54), measurementType = 0x20 (dBm)
+    const payload = new Uint8Array([...baseHeader, 0xc0, 0x3c, 0x6f, 0x11, 0x05, 0x20, 0xca, 0x80]);
+    const dev = parseExtendedRxDevice(payload, 5678);
+    expect(dev).toEqual({
+      deviceId: 28476,
+      deviceType: 0x11,
+      transmissionType: 0x05,
+      lastSeenMs: 5678,
+      rssiDbm: -54,
+    });
+  });
+
+  it('parses Channel ID and AGC RSSI when measurementType is 0x10 (ANTUSB-m)', () => {
+    // Real ANTUSB-m packet: flag=0xC0, ID 14466 (0x3882 -> 82 38), FE-C (0x11), trans 0x05,
+    // RSSI 4B: [0x10, 0x01, 0x6d, 0x00] -> agc = 109
+    const payload = new Uint8Array([
+      ...baseHeader,
+      0xc0,
+      0x82,
+      0x38,
+      0x11,
+      0x05,
+      0x10,
+      0x01,
+      0x6d,
+      0x00,
+    ]);
+    const dev = parseExtendedRxDevice(payload, 5678);
+    expect(dev).toEqual({
+      deviceId: 14466,
+      deviceType: 0x11,
+      transmissionType: 0x05,
+      lastSeenMs: 5678,
+      rssiAgc: 109,
+    });
+  });
+
+  it('omits RSSI for unknown measurement types', () => {
+    const payload = new Uint8Array([...baseHeader, 0xc0, 0x3c, 0x6f, 0x11, 0x05, 0x99, 0xca, 0x80]);
+    const dev = parseExtendedRxDevice(payload, 5678);
+    expect(dev?.rssiDbm).toBeUndefined();
+    expect(dev?.rssiAgc).toBeUndefined();
+  });
+
+  it('returns undefined when payload is too short or lacks Channel ID flag', () => {
+    expect(parseExtendedRxDevice(new Uint8Array(baseHeader))).toBeUndefined();
+    expect(
+      parseExtendedRxDevice(new Uint8Array([...baseHeader, 0x40, 0x20, 0xca, 0x80, 0x00])),
+    ).toBeUndefined();
   });
 });

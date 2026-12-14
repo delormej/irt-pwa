@@ -25,6 +25,46 @@ export interface DiscoveredAntDevice {
   deviceType: number;
   transmissionType: number;
   lastSeenMs: number;
+  /** Signed signal strength in dBm (ANT RSSI measurement type 0x20; higher = stronger). */
+  rssiDbm?: number;
+  /** Receiver AGC gain reading (ANT RSSI measurement type 0x10, e.g. ANTUSB-m; lower gain = stronger/closer signal). */
+  rssiAgc?: number;
+}
+
+/**
+ * Parse ANT extended RX payload appended after the 9-byte [channel, data0..7] header.
+ * Flag bits:
+ *   0x80 = Channel ID (4B: deviceId LE, deviceType, transType)
+ *   0x40 = RSSI:
+ *     - measurementType 0x20 (3B): [0x20, rssiDbm (int8), threshold (int8)]
+ *     - measurementType 0x10 (4B): [0x10, gainFlag, agcLo, agcHi] (lower AGC gain = stronger/closer)
+ */
+export function parseExtendedRxDevice(
+  payload: Uint8Array,
+  nowMs = Date.now(),
+): DiscoveredAntDevice | undefined {
+  if (payload.length < 14) return undefined;
+  const flag = payload[9];
+  if ((flag & 0x80) === 0) return undefined;
+
+  const device: DiscoveredAntDevice = {
+    deviceId: payload[10] | (payload[11] << 8),
+    deviceType: payload[12],
+    transmissionType: payload[13],
+    lastSeenMs: nowMs,
+  };
+
+  if ((flag & 0x40) !== 0 && payload.length >= 17) {
+    const measurementType = payload[14];
+    if (measurementType === 0x20) {
+      const rawRssi = payload[15];
+      device.rssiDbm = rawRssi > 127 ? rawRssi - 256 : rawRssi;
+    } else if (measurementType === 0x10 && payload.length >= 18) {
+      device.rssiAgc = payload[16] | (payload[17] << 8);
+    }
+  }
+
+  return device;
 }
 
 export interface PacketLogEntry {
@@ -59,7 +99,7 @@ export class WebUsbAntStick {
   private parser = new AntFrameParser();
   private waiters: PendingWaiter[] = [];
   private channels = new Map<number, { assigned: boolean; open: boolean }>();
-  private extRxEnabled = false;
+  private extRxMode: 'none' | 'legacy' | 'libConfig' = 'none';
   private logSeq = 0;
 
   public onPage:
@@ -124,13 +164,33 @@ export class WebUsbAntStick {
       this.parser.reset();
       this.startReadLoop();
 
-      // Reset ANT radio and set ANT+ network key
-      await this.writeRaw(buildAntFrame(AntMsgId.RESET_SYSTEM, [0x00]));
-      await this.sleep(550);
-      await this.sendCommand(AntMsgId.SET_NETWORK_KEY, [0x00, ...ANTPLUS_NETWORK_KEY]);
+      // Reset ANT radio and wait for STARTUP (0x6F), with one retry if the USB buffer was dirty
+      await this.resetAndInitNetwork();
     } catch (err) {
       await this.close();
       throw err;
+    }
+  }
+
+  private async resetAndInitNetwork(): Promise<void> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const startupWaiter = this.waitForFrame(
+        (f) => f.msgId === AntMsgId.STARTUP,
+        900,
+        'STARTUP',
+      ).catch(() => null);
+      await this.writeRaw(buildAntFrame(AntMsgId.RESET_SYSTEM, [0x00]));
+      const startup = await startupWaiter;
+      if (!startup) {
+        await this.sleep(550);
+      }
+      try {
+        await this.sendCommand(AntMsgId.SET_NETWORK_KEY, [0x00, ...ANTPLUS_NETWORK_KEY]);
+        return;
+      } catch (err) {
+        if (attempt === 2) throw err;
+        await this.sleep(200);
+      }
     }
   }
 
@@ -175,8 +235,24 @@ export class WebUsbAntStick {
     this.channels.set(ANT_CHANNEL_TRAINER, { assigned: true, open: false });
     await this.sendCommand(AntMsgId.CHANNEL_ID, [ANT_CHANNEL_TRAINER, 0x00, 0x00, 0x00, 0x00]);
     await this.sendCommand(AntMsgId.CHANNEL_RF_FREQ, [ANT_CHANNEL_TRAINER, ANTPLUS_RF_FREQ]);
-    await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x01]);
-    this.extRxEnabled = true;
+    try {
+      // 0xC0 = Channel ID (0x80) | RSSI (0x40); supported on ANTUSB-m (0fcf:1009)
+      await this.sendCommand(AntMsgId.LIB_CONFIG, [0x00, 0xc0]);
+      this.extRxMode = 'libConfig';
+      this.emitLog('TX', ANT_CHANNEL_TRAINER, new Uint8Array([0x00, 0xc0]), 'LIB_CONFIG (ID+RSSI)');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[ANT] LIB_CONFIG(0xC0) failed, falling back to ENABLE_EXT_RX_MESGS:', msg);
+      this.emitLog(
+        'TX',
+        ANT_CHANNEL_TRAINER,
+        new Uint8Array([0x00, 0x01]),
+        `LIB_CONFIG failed (${msg}); fallback 0x66`,
+      );
+      // Fallback for older sticks (e.g. ANTUSB2 0fcf:1008) that only support 0x66 Channel ID
+      await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x01]);
+      this.extRxMode = 'legacy';
+    }
     await this.sendCommand(AntMsgId.OPEN_RX_SCAN_MODE, [ANT_CHANNEL_TRAINER]);
     this.channels.set(ANT_CHANNEL_TRAINER, { assigned: true, open: true });
   }
@@ -188,9 +264,12 @@ export class WebUsbAntStick {
     channel = ANT_CHANNEL_TRAINER,
   ): Promise<void> {
     await this.closeChannel(channel);
-    if (this.extRxEnabled) {
+    if (this.extRxMode === 'libConfig') {
+      await this.sendCommand(AntMsgId.LIB_CONFIG, [0x00, 0x00]);
+      this.extRxMode = 'none';
+    } else if (this.extRxMode === 'legacy') {
       await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x00]);
-      this.extRxEnabled = false;
+      this.extRxMode = 'none';
     }
     await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [
       channel,
@@ -264,11 +343,24 @@ export class WebUsbAntStick {
 
     if (this.device) {
       const dev = this.device;
+      const epOut = this.epOut;
       this.device = null;
       this.channels.clear();
-      this.extRxEnabled = false;
+      this.extRxMode = 'none';
       try {
         if (dev.opened) {
+          // Best-effort RESET_SYSTEM so the ANT radio stops streaming RX packets
+          // before we release the USB interface (prevents stale FIFO traffic on reconnect).
+          if (epOut) {
+            try {
+              await dev.transferOut(
+                epOut,
+                buildAntFrame(AntMsgId.RESET_SYSTEM, [0x00]) as BufferSource,
+              );
+            } catch {
+              // Ignore if device is already gone
+            }
+          }
           await dev.releaseInterface(0);
           await dev.close();
         }
@@ -285,6 +377,7 @@ export class WebUsbAntStick {
         f.payload[1] === msgId &&
         (payload.length === 0 || f.payload[0] === payload[0]),
       timeoutMs,
+      `cmd 0x${msgId.toString(16).toUpperCase()}`,
     );
     await this.writeRaw(buildAntFrame(msgId, payload));
     const resp = await waiter;
@@ -308,6 +401,7 @@ export class WebUsbAntStick {
   private waitForFrame(
     predicate: (frame: AntFrame) => boolean,
     timeoutMs: number,
+    label?: string,
   ): Promise<AntFrame> {
     return new Promise((resolve, reject) => {
       const entry: PendingWaiter = {
@@ -316,7 +410,13 @@ export class WebUsbAntStick {
         reject,
         timer: setTimeout(() => {
           this.waiters = this.waiters.filter((w) => w !== entry);
-          reject(new Error('Timed out waiting for ANT+ USB response'));
+          reject(
+            new Error(
+              label
+                ? `Timed out waiting for ANT+ USB response (${label})`
+                : 'Timed out waiting for ANT+ USB response',
+            ),
+          );
         }, timeoutMs),
       };
       this.waiters.push(entry);
@@ -380,22 +480,21 @@ export class WebUsbAntStick {
       if (frame.payload.length < 9) return;
       const channel = frame.payload[0];
       const pageData = frame.payload.slice(1, 9);
-      let extended: DiscoveredAntDevice | undefined;
+      const extended = parseExtendedRxDevice(frame.payload);
 
-      // Extended RX data: payload[9] is flag byte, [10..11] deviceId LE, [12] deviceType, [13] transType
-      if (frame.payload.length >= 14) {
+      let note: string | undefined;
+      if (frame.payload.length > 9) {
         const flag = frame.payload[9];
-        if (flag & 0x80) {
-          extended = {
-            deviceId: frame.payload[10] | (frame.payload[11] << 8),
-            deviceType: frame.payload[12],
-            transmissionType: frame.payload[13],
-            lastSeenMs: Date.now(),
-          };
+        if (extended?.rssiDbm !== undefined) {
+          note = `RSSI ${extended.rssiDbm} dBm`;
+        } else if (extended?.rssiAgc !== undefined) {
+          note = `RSSI AGC ${extended.rssiAgc}`;
+        } else {
+          note = `ext flag=0x${flag.toString(16)}`;
         }
       }
 
-      this.emitLog('RX', channel, pageData);
+      this.emitLog('RX', channel, pageData, note);
       this.onPage?.(pageData, extended, channel);
     }
   }

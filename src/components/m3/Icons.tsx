@@ -202,3 +202,18 @@ export function ReplayIcon(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function SignalBarsIcon({
+  level,
+  size = 16,
+  ...props
+}: IconProps & { level: 1 | 2 | 3 | 4 }) {
+  return (
+    <SvgIcon size={size} {...props}>
+      <rect x="2" y="16" width="3.5" height="6" rx="1" opacity={level >= 1 ? 1 : 0.25} />
+      <rect x="7.5" y="12" width="3.5" height="10" rx="1" opacity={level >= 2 ? 1 : 0.25} />
+      <rect x="13" y="7.5" width="3.5" height="14.5" rx="1" opacity={level >= 3 ? 1 : 0.25} />
+      <rect x="18.5" y="3" width="3.5" height="19" rx="1" opacity={level >= 4 ? 1 : 0.25} />
+    </SvgIcon>
+  );
+}

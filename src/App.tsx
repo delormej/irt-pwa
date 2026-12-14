@@ -41,6 +41,7 @@ import {
   RecordDotIcon,
   ScienceIcon,
   SensorsIcon,
+  SignalBarsIcon,
   SpeedIcon,
   StopIcon,
   SunIcon,
@@ -59,6 +60,31 @@ const DEVICE_TYPE_LABELS: Record<number, string> = {
   [DeviceType.FEC]: 'FE-C Trainer (0x11)',
   [DeviceType.HEART_RATE]: 'Heart Rate (0x78)',
 };
+
+function getSignalInfo(device: {
+  rssiDbm?: number;
+  rssiAgc?: number;
+}): { level: 1 | 2 | 3 | 4; title: string } | null {
+  if (device.rssiDbm !== undefined) {
+    const level: 1 | 2 | 3 | 4 =
+      device.rssiDbm >= -55 ? 4 : device.rssiDbm >= -68 ? 3 : device.rssiDbm >= -80 ? 2 : 1;
+    return {
+      level,
+      title: `Signal strength: ${device.rssiDbm} dBm`,
+    };
+  }
+  if (device.rssiAgc !== undefined) {
+    // AGC = receiver gain needed to normalize the signal: lower AGC = stronger / closer.
+    const level: 1 | 2 | 3 | 4 =
+      device.rssiAgc <= 105.0 ? 4 : device.rssiAgc <= 106.5 ? 3 : device.rssiAgc <= 108.0 ? 2 : 1;
+    const tier = level === 4 ? 'Strong' : level === 3 ? 'Good' : level === 2 ? 'Fair' : 'Weak';
+    return {
+      level,
+      title: `${tier} signal (AGC ${device.rssiAgc.toFixed(1)})`,
+    };
+  }
+  return null;
+}
 
 const SETTINGS_OPTIONS = [
   { bit: SettingsBit.ACCELEROMETER_SLEEP, label: 'Accel Sleep' },
@@ -392,7 +418,16 @@ export function App() {
         lastSeenMs: 0,
       });
     }
-    return [...extra, ...visibleDevices];
+    const sortedVisible = [...visibleDevices].sort((a, b) => {
+      // Higher dBm = stronger; lower AGC gain = stronger (negate AGC so higher score = stronger).
+      const aScore =
+        a.rssiDbm !== undefined ? a.rssiDbm : a.rssiAgc !== undefined ? -a.rssiAgc : -999;
+      const bScore =
+        b.rssiDbm !== undefined ? b.rssiDbm : b.rssiAgc !== undefined ? -b.rssiAgc : -999;
+      if (bScore !== aScore) return bScore - aScore;
+      return a.deviceId - b.deviceId;
+    });
+    return [...extra, ...sortedVisible];
   })();
 
   const devicePillClass =
@@ -821,6 +856,19 @@ export function App() {
                               <span className="md-list-supporting">
                                 {DEVICE_TYPE_LABELS[d.deviceType] ??
                                   `0x${d.deviceType.toString(16)}`}
+                                {(() => {
+                                  const sig = getSignalInfo(d);
+                                  if (!sig) return null;
+                                  return (
+                                    <span
+                                      className={`md-signal-badge level-${sig.level}`}
+                                      title={sig.title}
+                                      aria-label={sig.title}
+                                    >
+                                      <SignalBarsIcon level={sig.level} size={15} />
+                                    </span>
+                                  );
+                                })()}
                               </span>
                             </div>
                           </div>

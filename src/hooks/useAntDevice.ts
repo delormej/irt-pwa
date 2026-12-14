@@ -420,8 +420,23 @@ export function useAntDevice() {
             (d) => d.deviceId === extended.deviceId && d.deviceType === extended.deviceType,
           );
           if (idx === -1) return [...prev, extended];
+          const existing = prev[idx];
+          let rssiDbm = existing.rssiDbm;
+          if (extended.rssiDbm !== undefined) {
+            rssiDbm =
+              existing.rssiDbm !== undefined
+                ? Math.round(existing.rssiDbm * 0.65 + extended.rssiDbm * 0.35)
+                : extended.rssiDbm;
+          }
+          let rssiAgc = existing.rssiAgc;
+          if (extended.rssiAgc !== undefined) {
+            rssiAgc =
+              existing.rssiAgc !== undefined
+                ? Math.round((existing.rssiAgc * 0.8 + extended.rssiAgc * 0.2) * 10) / 10
+                : extended.rssiAgc;
+          }
           const copy = [...prev];
-          copy[idx] = extended;
+          copy[idx] = { ...extended, rssiDbm, rssiAgc };
           return copy;
         });
         return;
@@ -660,6 +675,7 @@ export function useAntDevice() {
         setStickConnected(false);
         setScanning(false);
         scanningRef.current = false;
+        setDiscovered([]);
         activeDeviceRef.current = null;
         setActiveDevice(null);
         connectedAtMsRef.current = null;
@@ -702,6 +718,7 @@ export function useAntDevice() {
       setStickConnected(false);
       setScanning(false);
       scanningRef.current = false;
+      setDiscovered([]);
       activeDeviceRef.current = null;
       setActiveDevice(null);
       connectedAtMsRef.current = null;

@@ -1354,8 +1354,34 @@ fieldset.md-field-group:disabled {
 }
 
 .md-list-supporting {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 0.8125rem;
   color: var(--md-sys-color-on-surface-variant);
+}
+
+.md-signal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-signal-badge.level-4,
+.md-signal-badge.level-3 {
+  color: var(--md-ext-color-success);
+}
+
+.md-signal-badge.level-2 {
+  color: var(--md-ext-color-warning);
+}
+
+.md-signal-badge.level-1 {
+  color: var(--md-sys-color-error);
 }
 
 /* ==========================================================================

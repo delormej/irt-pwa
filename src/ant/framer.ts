@@ -22,6 +22,7 @@ export const AntMsgId = {
   CHANNEL_ID: 0x51,
   OPEN_RX_SCAN_MODE: 0x5b,
   ENABLE_EXT_RX_MESGS: 0x66,
+  LIB_CONFIG: 0x6e,
   STARTUP: 0x6f,
   CHANNEL_RESPONSE: 0x40,
 } as const;
