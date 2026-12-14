@@ -499,3 +499,48 @@ export function triggerCsvDownload(filename: string, csvContent: string): void {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export type ShareCsvResult = 'shared' | 'cancelled' | 'unsupported';
+
+export function canShareCsvFiles(): boolean {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.share !== 'function' ||
+    typeof File === 'undefined'
+  ) {
+    return false;
+  }
+  if (typeof navigator.canShare === 'function') {
+    try {
+      const probe = new File([''], 'probe.csv', { type: 'text/csv' });
+      return navigator.canShare({ files: [probe] });
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function shareCsvFile(
+  filename: string,
+  csvContent: string,
+  title = 'IRT Calibration Data',
+): Promise<ShareCsvResult> {
+  if (!canShareCsvFiles()) {
+    return 'unsupported';
+  }
+  const file = new File([csvContent], filename, { type: 'text/csv;charset=utf-8' });
+  try {
+    await navigator.share({
+      title,
+      text: filename,
+      files: [file],
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    throw err;
+  }
+}

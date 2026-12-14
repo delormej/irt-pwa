@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SERVO_LIMITS } from '../ant/irtProtocol';
 import {
   DEFAULT_THERMAL_DURATION_MIN,
@@ -13,6 +13,7 @@ import {
   TelemetrySnapshot,
   abortSession,
   buildCalibrationCsv,
+  canShareCsvFiles,
   createIdleSession,
   escapeCsvField,
   formatCalibrationCsvFilename,
@@ -22,6 +23,7 @@ import {
   pauseSession,
   repeatStep,
   resumeSession,
+  shareCsvFile,
   startSession,
   tickSession,
 } from './calibrationSession';
@@ -338,5 +340,42 @@ describe('Calibration CSV export', () => {
     expect(formatCalibrationCsvFilename('thermal_soak', date)).toBe(
       'irt-cal-thermal_soak-2026-05-09_08-05-03.csv',
     );
+  });
+});
+
+describe('Calibration CSV Web Share API', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports unsupported when navigator.share is unavailable', async () => {
+    vi.stubGlobal('navigator', {});
+    expect(canShareCsvFiles()).toBe(false);
+    await expect(shareCsvFile('test.csv', 'a,b\n1,2\n')).resolves.toBe('unsupported');
+  });
+
+  it('shares a CSV File via navigator.share when supported', async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    const canShare = vi.fn().mockReturnValue(true);
+    vi.stubGlobal('navigator', { share, canShare });
+
+    expect(canShareCsvFiles()).toBe(true);
+    const result = await shareCsvFile('irt-cal-full_suite.csv', 'a,b\n1,2\n', 'IRT Full Suite');
+    expect(result).toBe('shared');
+    expect(share).toHaveBeenCalledTimes(1);
+    const arg = share.mock.calls[0][0];
+    expect(arg.title).toBe('IRT Full Suite');
+    expect(arg.files).toHaveLength(1);
+    expect(arg.files[0].name).toBe('irt-cal-full_suite.csv');
+  });
+
+  it('returns cancelled without throwing when user dismisses share sheet (AbortError)', async () => {
+    const abortErr = new Error('User cancelled');
+    abortErr.name = 'AbortError';
+    const share = vi.fn().mockRejectedValue(abortErr);
+    const canShare = vi.fn().mockReturnValue(true);
+    vi.stubGlobal('navigator', { share, canShare });
+
+    await expect(shareCsvFile('irt-cal-full_suite.csv', 'a,b\n')).resolves.toBe('cancelled');
   });
 });

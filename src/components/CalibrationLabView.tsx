@@ -20,6 +20,7 @@ import {
   TelemetrySnapshot,
   abortSession,
   buildCalibrationCsv,
+  canShareCsvFiles,
   createIdleSession,
   formatCalibrationCsvFilename,
   getCurrentStep,
@@ -28,6 +29,7 @@ import {
   pauseSession,
   repeatStep,
   resumeSession,
+  shareCsvFile,
   startSession,
   tickSession,
   triggerCsvDownload,
@@ -245,6 +247,24 @@ export function CalibrationLabView({
     triggerCsvDownload(filename, csv);
   };
 
+  const canShareCsv = useMemo(() => canShareCsvFiles(), []);
+
+  const handleShareCsv = async () => {
+    if (session.samples.length === 0) return;
+    const csv = buildCalibrationCsv(session.samples);
+    const filename = formatCalibrationCsvFilename(session.protocol.id);
+    try {
+      const result = await shareCsvFile(filename, csv, `IRT ${session.protocol.shortName}`);
+      if (result === 'unsupported') {
+        triggerCsvDownload(filename, csv);
+      }
+    } catch (err) {
+      setServoError(
+        `Share CSV failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   const activeProtocol = isSessionActive || session.samples.length > 0 ? session.protocol : selectedProtocol;
   const currentStep = getCurrentStep(session);
   const remainingSec = getStepRemainingSec(session);
@@ -330,6 +350,16 @@ export function CalibrationLabView({
               />
               Voice Cues
             </label>
+            {canShareCsv && (
+              <button
+                className="btn sm primary"
+                onClick={() => void handleShareCsv()}
+                disabled={session.samples.length === 0}
+                title="Share CSV via Android/mobile Share Sheet (Google Drive, Syncthing, email, etc.)"
+              >
+                Share CSV
+              </button>
+            )}
             <button
               className="btn sm"
               onClick={handleDownloadCsv}
@@ -568,6 +598,12 @@ export function CalibrationLabView({
                 Abort
               </button>
             </>
+          )}
+
+          {session.samples.length > 0 && canShareCsv && (
+            <button className="btn primary cal-btn-lg" onClick={() => void handleShareCsv()}>
+              Share CSV ({session.samples.length.toLocaleString()})
+            </button>
           )}
 
           {session.samples.length > 0 && (
