@@ -14,6 +14,7 @@ import {
   RideStats,
 } from '../hooks/useAntDevice';
 import { LiveRideChart } from './LiveRideChart';
+import { BikeIcon, CheckIcon, SpeedIcon, TuneIcon } from './m3/Icons';
 
 const MPS_TO_MPH = 2.23693629;
 const METERS_TO_MILES = 0.000621371;
@@ -95,58 +96,65 @@ export function RideView({
         : rideStats.powerAvg30s;
 
   return (
-    <div className="ride-layout">
+    <div className="md-stack">
       {/* Hero Ride Metrics */}
-      <section className="card">
-        <div className="card-header">
-          <div className="row">
+      <section className="md-card">
+        <div className="md-card-header">
+          <div className="md-card-title-group">
+            <span className="md-card-icon">
+              <BikeIcon size={22} />
+            </span>
             <h2>Live Ride Telemetry</h2>
-            {connectionState === 'searching' && <span className="pill warn">Searching…</span>}
-            {connectionState === 'lost' && (
-              <span className="pill danger">Disconnected (No signal)</span>
-            )}
-            {screenAwake && <span className="pill ok">Screen Awake</span>}
+            {connectionState === 'searching' && <span className="md-chip warn">Searching…</span>}
+            {connectionState === 'lost' && <span className="md-chip danger">No signal</span>}
+            {screenAwake && <span className="md-chip ok">Screen Awake</span>}
           </div>
-          <div className="row">
-            <select
-              value={avgWindow}
-              onChange={(e) => setAvgWindow(Number(e.target.value) as 3 | 10 | 30)}
-              aria-label="Power average window"
-            >
-              <option value={3}>3s Avg Power</option>
-              <option value={10}>10s Avg Power</option>
-              <option value={30}>30s Avg Power</option>
-            </select>
-            <button className="btn sm" onClick={onResetRide}>
+
+          <div className="md-row">
+            <div className="md-segmented" role="group" aria-label="Power average window">
+              {([3, 10, 30] as const).map((sec) => {
+                const selected = avgWindow === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    className={`md-segmented-btn ${selected ? 'selected' : ''}`}
+                    onClick={() => setAvgWindow(sec)}
+                  >
+                    {selected && <CheckIcon size={14} />}
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+            <button type="button" className="md-btn md-btn-outlined sm" onClick={onResetRide}>
               Reset Ride
             </button>
           </div>
         </div>
 
-        <div className="ride-metrics">
-          <div className="metric">
-            <div className="metric-label">
-              {powerMeterDevice ? 'Roller Power' : 'Power'}
-            </div>
-            <div className="metric-value hero">
+        <div className="md-ride-metrics">
+          <div className="md-metric hero-card">
+            <div className="md-metric-label">{powerMeterDevice ? 'Roller Power' : 'Power'}</div>
+            <div className="md-metric-value hero">
               {telemetry.instantPowerW !== undefined ? `${telemetry.instantPowerW}` : '—'}
-              <span className="unit"> W</span>
+              <span className="md-unit"> W</span>
             </div>
-            <div className="metric-sub">Max {rideStats.maxPowerW} W</div>
+            <div className="md-metric-sub">Max {rideStats.maxPowerW} W</div>
           </div>
 
           {powerMeterDevice && (
-            <div className="metric">
-              <div className="metric-label">
+            <div className="md-metric pm-card">
+              <div className="md-metric-label">
                 Power Meter (ID {powerMeterDevice.deviceId || 'Any'})
               </div>
-              <div className="metric-value hero" style={{ color: '#c084fc' }}>
+              <div className="md-metric-value hero">
                 {powerMeterTelemetry?.instantPowerW !== undefined
                   ? `${powerMeterTelemetry.instantPowerW}`
                   : '—'}
-                <span className="unit"> W</span>
+                <span className="md-unit"> W</span>
               </div>
-              <div className="metric-sub">
+              <div className="md-metric-sub">
                 {powerMeterConnectionState === 'connected' &&
                 powerMeterTelemetry?.instantPowerW !== undefined &&
                 telemetry.instantPowerW !== undefined
@@ -160,53 +168,51 @@ export function RideView({
             </div>
           )}
 
-          <div className="metric">
-            <div className="metric-label">{avgWindow}s Avg Power</div>
-            <div className="metric-value" style={{ color: '#38bdf8' }}>
+          <div className="md-metric">
+            <div className="md-metric-label">{avgWindow}s Avg Power</div>
+            <div className="md-metric-value tone-primary">
               {avgPower}
-              <span className="unit"> W</span>
+              <span className="md-unit"> W</span>
             </div>
-            <div className="metric-sub">
-              Target: {extraInfo ? extraInfo.target : '—'}
-            </div>
+            <div className="md-metric-sub">Target: {extraInfo ? extraInfo.target : '—'}</div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Speed</div>
-            <div className="metric-value" style={{ color: '#4ade80' }}>
+          <div className="md-metric">
+            <div className="md-metric-label">Speed</div>
+            <div className="md-metric-value tone-success">
               {speedMph !== null ? speedMph.toFixed(1) : '—'}
-              <span className="unit"> mph</span>
+              <span className="md-unit"> mph</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               {speedKph !== null ? `${speedKph.toFixed(1)} km/h` : '—'}
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Cadence</div>
-            <div className="metric-value">
+          <div className="md-metric">
+            <div className="md-metric-label">Cadence</div>
+            <div className="md-metric-value">
               {telemetry.cadenceRpm !== undefined ? telemetry.cadenceRpm : '—'}
-              <span className="unit"> rpm</span>
+              <span className="md-unit"> rpm</span>
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               PM: {extraInfo?.powerMeterConnected ? 'Connected' : 'Off'}
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Elapsed Time</div>
-            <div className="metric-value">{formatElapsed(rideStats.elapsedSeconds)}</div>
-            <div className="metric-sub">
+          <div className="md-metric">
+            <div className="md-metric-label">Elapsed Time</div>
+            <div className="md-metric-value">{formatElapsed(rideStats.elapsedSeconds)}</div>
+            <div className="md-metric-sub">
               Dist: {distMiles.toFixed(2)} mi ({(rideStats.distanceMeters / 1000).toFixed(2)} km)
             </div>
           </div>
 
-          <div className="metric">
-            <div className="metric-label">Servo / Mode</div>
-            <div className="metric-value" style={{ color: '#f59e0b' }}>
+          <div className="md-metric">
+            <div className="md-metric-label">Servo / Mode</div>
+            <div className="md-metric-value tone-warning">
               {extraInfo ? extraInfo.servoPosition : '—'}
             </div>
-            <div className="metric-sub">
+            <div className="md-metric-sub">
               {extraInfo
                 ? `${RESISTANCE_MODE_LABELS[extraInfo.resistanceMode] ?? extraInfo.resistanceMode} · ${extraInfo.temperature}°C`
                 : '—'}
@@ -217,29 +223,35 @@ export function RideView({
       </section>
 
       {/* Live Chart */}
-      <section className="card">
-        <div className="card-header">
-          <h2>Realtime Chart (5 min window)</h2>
-          <div className="row">
-            <span className="legend-dot" style={{ color: '#38bdf8' }}>
-              ● Power (W)
+      <section className="md-card">
+        <div className="md-card-header">
+          <div className="md-card-title-group">
+            <span className="md-card-icon">
+              <SpeedIcon size={22} />
             </span>
-            <label className="checkbox-item">
-              <input
-                type="checkbox"
-                checked={showSpeed}
-                onChange={(e) => setShowSpeed(e.target.checked)}
-              />
-              <span style={{ color: '#4ade80' }}>Speed (mph)</span>
-            </label>
-            <label className="checkbox-item">
-              <input
-                type="checkbox"
-                checked={showServo}
-                onChange={(e) => setShowServo(e.target.checked)}
-              />
-              <span style={{ color: '#f59e0b' }}>Servo</span>
-            </label>
+            <h2>Realtime Chart (5 min window)</h2>
+          </div>
+
+          <div className="md-row">
+            <span className="md-chip primary">● Power (W)</span>
+            <button
+              type="button"
+              className={`md-filter-chip ${showSpeed ? 'selected' : ''}`}
+              aria-pressed={showSpeed}
+              onClick={() => setShowSpeed((prev) => !prev)}
+            >
+              {showSpeed && <CheckIcon size={16} />}
+              Speed (mph)
+            </button>
+            <button
+              type="button"
+              className={`md-filter-chip ${showServo ? 'selected' : ''}`}
+              aria-pressed={showServo}
+              onClick={() => setShowServo((prev) => !prev)}
+            >
+              {showServo && <CheckIcon size={16} />}
+              Servo
+            </button>
           </div>
         </div>
 
@@ -247,24 +259,30 @@ export function RideView({
       </section>
 
       {/* Quick In-Ride Resistance Controls */}
-      <section className="card">
-        <div className="card-header">
-          <h2>Quick Resistance Controls</h2>
-          <span className="muted">
+      <section className="md-card">
+        <div className="md-card-header">
+          <div className="md-card-title-group">
+            <span className="md-card-icon">
+              <TuneIcon size={22} />
+            </span>
+            <h2>Quick Resistance Controls</h2>
+          </div>
+          <span className="md-muted">
             {isFec ? 'FE-C active (ERG / Grade / Basic / Servo)' : 'Bike Power mode (Direct Servo)'}
           </span>
         </div>
 
-        <div className="form-grid">
+        <div className="md-form-grid">
           {isFec && (
             <>
-              <div className="field">
-                <label>
+              <div className="md-field-group">
+                <label className="md-field-label">
                   ERG Target Power (Watts){trainerMode === 'erg' ? ' · Active' : ''}
                 </label>
-                <div className="row">
+                <div className="md-row">
                   <button
-                    className="btn sm"
+                    type="button"
+                    className="md-btn md-btn-tonal sm"
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Math.max(0, ergWatts - 10);
@@ -272,19 +290,21 @@ export function RideView({
                       void onSetTargetPower(next);
                     }}
                   >
-                    -10W
+                    −10W
                   </button>
                   <input
                     type="number"
+                    className="md-input"
                     min={0}
                     max={2000}
                     step={5}
                     value={ergWatts}
                     onChange={(e) => onErgWattsChange(Number(e.target.value))}
-                    style={{ width: 90 }}
+                    style={{ width: 96 }}
                   />
                   <button
-                    className="btn sm"
+                    type="button"
+                    className="md-btn md-btn-tonal sm"
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Math.min(2000, ergWatts + 10);
@@ -295,7 +315,10 @@ export function RideView({
                     +10W
                   </button>
                   <button
-                    className={`btn sm ${trainerMode === 'erg' ? 'primary' : ''}`}
+                    type="button"
+                    className={`md-btn sm ${
+                      trainerMode === 'erg' ? 'md-btn-filled' : 'md-btn-outlined'
+                    }`}
                     disabled={!activeDevice || busy}
                     onClick={() => void onSetTargetPower(ergWatts)}
                   >
@@ -304,11 +327,14 @@ export function RideView({
                 </div>
               </div>
 
-              <div className="field">
-                <label>Sim Grade (%){trainerMode === 'grade' ? ' · Active' : ''}</label>
-                <div className="row">
+              <div className="md-field-group">
+                <label className="md-field-label">
+                  Sim Grade (%){trainerMode === 'grade' ? ' · Active' : ''}
+                </label>
+                <div className="md-row">
                   <button
-                    className="btn sm"
+                    type="button"
+                    className="md-btn md-btn-tonal sm"
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Number((gradePct - 1).toFixed(1));
@@ -316,19 +342,21 @@ export function RideView({
                       void onSetTrackResistance(next);
                     }}
                   >
-                    -1%
+                    −1%
                   </button>
                   <input
                     type="number"
+                    className="md-input"
                     min={-20}
                     max={25}
                     step={0.5}
                     value={gradePct}
                     onChange={(e) => onGradePctChange(Number(e.target.value))}
-                    style={{ width: 85 }}
+                    style={{ width: 92 }}
                   />
                   <button
-                    className="btn sm"
+                    type="button"
+                    className="md-btn md-btn-tonal sm"
                     disabled={!activeDevice || busy}
                     onClick={() => {
                       const next = Number((gradePct + 1).toFixed(1));
@@ -339,7 +367,10 @@ export function RideView({
                     +1%
                   </button>
                   <button
-                    className={`btn sm ${trainerMode === 'grade' ? 'primary' : ''}`}
+                    type="button"
+                    className={`md-btn sm ${
+                      trainerMode === 'grade' ? 'md-btn-filled' : 'md-btn-outlined'
+                    }`}
                     disabled={!activeDevice || busy}
                     onClick={() => void onSetTrackResistance(gradePct)}
                   >
@@ -348,22 +379,26 @@ export function RideView({
                 </div>
               </div>
 
-              <div className="field">
-                <label>
+              <div className="md-field-group">
+                <label className="md-field-label">
                   Basic Resistance (%){trainerMode === 'resistance' ? ' · Active' : ''}
                 </label>
-                <div className="row">
+                <div className="md-row">
                   <input
                     type="number"
+                    className="md-input"
                     min={0}
                     max={100}
                     step={5}
                     value={basicPct}
                     onChange={(e) => onBasicPctChange(Number(e.target.value))}
-                    style={{ width: 90 }}
+                    style={{ width: 96 }}
                   />
                   <button
-                    className={`btn sm ${trainerMode === 'resistance' ? 'primary' : ''}`}
+                    type="button"
+                    className={`md-btn sm ${
+                      trainerMode === 'resistance' ? 'md-btn-filled' : 'md-btn-outlined'
+                    }`}
                     disabled={!activeDevice || busy}
                     onClick={() => void onSetBasicResistance(basicPct)}
                   >
@@ -374,32 +409,36 @@ export function RideView({
             </>
           )}
 
-          <div className="field">
-            <label>Quick Servo Stops</label>
-            <div className="row">
+          <div className="md-field-group">
+            <label className="md-field-label">Quick Servo Stops</label>
+            <div className="md-row">
               <button
-                className="btn sm"
+                type="button"
+                className="md-btn md-btn-tonal sm"
                 disabled={!activeDevice || busy}
                 onClick={() => void onMoveServo(SERVO_LIMITS.MAX_RESISTANCE)}
               >
                 800 (Max)
               </button>
               <button
-                className="btn sm"
+                type="button"
+                className="md-btn md-btn-tonal sm"
                 disabled={!activeDevice || busy}
                 onClick={() => void onMoveServo(1200)}
               >
                 1200 (Mid)
               </button>
               <button
-                className="btn sm"
+                type="button"
+                className="md-btn md-btn-tonal sm"
                 disabled={!activeDevice || busy}
                 onClick={() => void onMoveServo(SERVO_LIMITS.MIN_RESISTANCE)}
               >
                 1600 (Min)
               </button>
               <button
-                className="btn sm"
+                type="button"
+                className="md-btn md-btn-outlined sm"
                 disabled={!activeDevice || busy}
                 onClick={() => void onMoveServo(SERVO_LIMITS.PARKED_OFF)}
               >

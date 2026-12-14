@@ -30,6 +30,26 @@ import {
 } from './dfu/nordicLegacyDfu';
 import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
+import {
+  BikeIcon,
+  BluetoothIcon,
+  BoltIcon,
+  CheckIcon,
+  InfoIcon,
+  MemoryIcon,
+  MoonIcon,
+  RecordDotIcon,
+  ScienceIcon,
+  SensorsIcon,
+  SpeedIcon,
+  StopIcon,
+  SunIcon,
+  TerminalIcon,
+  TuneIcon,
+  UsbIcon,
+  WarningIcon,
+} from './components/m3/Icons';
+import { MdSwitch } from './components/m3/MdSwitch';
 import { useAntDevice } from './hooks/useAntDevice';
 import { useWakeLock } from './hooks/useWakeLock';
 
@@ -50,10 +70,49 @@ const SETTINGS_OPTIONS = [
   { bit: SettingsBit.ANT_BIKE_SPEED_ENABLED, label: 'ANT Bike Speed' },
 ];
 
+type NavTab = 'ride' | 'calibration' | 'bench';
+type ThemeMode = 'dark' | 'light';
+
+const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; title: string }[] = [
+  { id: 'ride', label: 'Live Ride', shortLabel: 'Ride', title: 'Live Ride' },
+  {
+    id: 'calibration',
+    label: 'Calibration Lab',
+    shortLabel: 'Calibrate',
+    title: 'Calibration Lab',
+  },
+  { id: 'bench', label: 'Bench & Settings', shortLabel: 'Bench', title: 'Bench & Settings' },
+];
+
+function getInitialTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'dark';
+  try {
+    const saved = window.localStorage.getItem('irt-m3-theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage errors in sandboxed iframes
+  }
+  return 'dark';
+}
+
 export function App() {
   const ant = useAntDevice();
-  const [activeTab, setActiveTab] = useState<'bench' | 'ride' | 'calibration'>('bench');
+  const [activeTab, setActiveTab] = useState<NavTab>('bench');
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const wakeLock = useWakeLock(activeTab === 'ride' || activeTab === 'calibration');
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem('irt-m3-theme', theme);
+    } catch {
+      // Ignore storage errors in sandboxed iframes
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#0e1416' : '#f5fafb');
+    }
+  }, [theme]);
 
   // Manual connect fields
   const [manualId, setManualId] = useState('0');
@@ -352,7 +411,7 @@ export function App() {
 
   const pmPillClass =
     ant.powerMeterConnectionState === 'connected'
-      ? 'ok'
+      ? 'tertiary'
       : ant.powerMeterConnectionState === 'searching'
         ? 'warn'
         : 'danger';
@@ -380,1373 +439,1713 @@ export function App() {
     setSettingsFlags((prev) => prev ^ bit);
   };
 
+  const renderNavIcon = (id: NavTab) => {
+    if (id === 'ride') return <BikeIcon size={22} />;
+    if (id === 'calibration') return <ScienceIcon size={22} />;
+    return <TuneIcon size={22} />;
+  };
+
+  const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[2];
+
+  const handleToggleUsb = () => {
+    if (!ant.stickConnected) {
+      void ant.connectStick();
+    } else {
+      void ant.disconnectStick();
+    }
+  };
+
   return (
-    <div className="app">
-      <header className="header">
-        <div className="header-title">
-          <h1>Inside Ride ANT+ Bench</h1>
-          <span className={`pill ${ant.stickConnected ? 'ok' : ''}`}>
-            {ant.stickConnected ? `USB: ${ant.stickName}` : 'USB: Disconnected'}
+    <div className="md-shell">
+      {/* Adaptive Navigation Rail (Tablet) / Standard Drawer (Desktop >= 1200px) */}
+      <aside className="md-nav-rail" aria-label="Primary navigation">
+        <div className="md-rail-brand">
+          <span className="md-brand-mark" aria-hidden="true">
+            <BikeIcon size={22} />
           </span>
-          {ant.activeDevice && (
-            <span className={`pill ${devicePillClass}`}>
-              Roller {ant.activeDevice.deviceId || 'Wildcard'} ·{' '}
-              {DEVICE_TYPE_LABELS[ant.activeDevice.deviceType] ??
-                `0x${ant.activeDevice.deviceType.toString(16)}`}
-              {devicePillStatus}
+          <div className="md-brand-text">
+            <span className="md-brand-title">Inside Ride</span>
+            <span className="md-brand-sub">ANT+ Bench PWA</span>
+          </div>
+        </div>
+
+        <div className="md-rail-fab-wrap">
+          <button
+            type="button"
+            className={`md-fab ${ant.stickConnected ? 'connected' : ''}`}
+            onClick={handleToggleUsb}
+            disabled={(!ant.stickConnected && !ant.webUsbSupported) || ant.busy}
+            title={ant.stickConnected ? 'Disconnect ANT+ USB Stick' : 'Connect ANT+ USB Stick'}
+          >
+            <UsbIcon size={22} />
+            <span className="md-fab-label">
+              {ant.stickConnected ? 'Disconnect USB' : 'Connect ANT+'}
             </span>
-          )}
-          {ant.powerMeterDevice && (
-            <span className={`pill ${pmPillClass}`}>
-              PM {ant.powerMeterDevice.deviceId || 'Wildcard'}
-              {ant.powerMeterConnectionState === 'connected' &&
-              ant.powerMeterTelemetry?.instantPowerW !== undefined
-                ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
-                : ant.powerMeterConnectionState === 'searching'
-                  ? ' · Searching…'
-                  : ant.powerMeterConnectionState === 'lost'
-                    ? ' · No signal'
-                    : ''}
-            </span>
-          )}
+          </button>
         </div>
-        <div className="row">
-          {ant.stickConnected &&
-            (!ant.recording ? (
+
+        <nav className="md-rail-destinations" role="tablist" aria-orientation="vertical">
+          {NAV_ITEMS.map((item) => {
+            const active = activeTab === item.id;
+            return (
               <button
-                className="btn sm"
-                onClick={() => void ant.startRecording(true)}
-                title={
-                  ant.fileSystemSaveSupported
-                    ? 'Stream all ANT+ messages to a .jsonl file on disk'
-                    : 'Record all ANT+ messages and download as .jsonl when stopped'
-                }
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`md-rail-item ${active ? 'active' : ''}`}
+                onClick={() => setActiveTab(item.id)}
               >
-                ● Record ANT Log
+                <span className="md-rail-indicator">{renderNavIcon(item.id)}</span>
+                <span>{item.label}</span>
               </button>
-            ) : (
-              <button
-                className="btn danger sm"
-                onClick={() => void ant.stopRecording()}
-                title={`Recording to ${ant.recordingFilename}`}
-              >
-                ■ Stop Rec ({ant.recordedPacketCount.toLocaleString()})
-              </button>
-            ))}
-          {!ant.stickConnected ? (
-            <button
-              className="btn primary"
-              onClick={() => void ant.connectStick()}
-              disabled={!ant.webUsbSupported || ant.busy}
-            >
-              Connect ANT+ Stick
-            </button>
-          ) : (
-            <button
-              className="btn danger"
-              onClick={() => void ant.disconnectStick()}
-              disabled={ant.busy}
-            >
-              Disconnect USB
-            </button>
-          )}
-        </div>
-      </header>
+            );
+          })}
+        </nav>
 
-      {!ant.webUsbSupported && (
-        <div className="banner error">
-          WebUSB is unavailable in this browser. Open this PWA in Chrome, Chromium, Edge, or Brave
-          (desktop or Android with USB-C OTG).
-        </div>
-      )}
-
-      {ant.error && <div className="banner error">{ant.error}</div>}
-      <div className="banner">{ant.statusMessage}</div>
-
-      <nav className="tab-bar" role="tablist">
-        <button
-          role="tab"
-          aria-selected={activeTab === 'ride'}
-          className={`tab-btn ${activeTab === 'ride' ? 'active' : ''}`}
-          onClick={() => setActiveTab('ride')}
-        >
-          Live Ride
-        </button>
-        <button
-          role="tab"
-          aria-selected={activeTab === 'calibration'}
-          className={`tab-btn ${activeTab === 'calibration' ? 'active' : ''}`}
-          onClick={() => setActiveTab('calibration')}
-        >
-          Calibration Lab
-        </button>
-        <button
-          role="tab"
-          aria-selected={activeTab === 'bench'}
-          className={`tab-btn ${activeTab === 'bench' ? 'active' : ''}`}
-          onClick={() => setActiveTab('bench')}
-        >
-          Bench &amp; Settings
-        </button>
-      </nav>
-
-      {activeTab === 'calibration' ? (
-        <CalibrationLabView
-          activeDevice={ant.activeDevice}
-          connectionState={ant.deviceConnectionState}
-          powerMeterDevice={ant.powerMeterDevice}
-          powerMeterConnectionState={ant.powerMeterConnectionState}
-          powerMeterTelemetry={ant.powerMeterTelemetry}
-          busy={ant.busy}
-          screenAwake={wakeLock.active}
-          recording={ant.recording}
-          extraInfo={ant.extraInfo}
-          telemetry={ant.telemetry}
-          onMoveServo={async (pos) => {
-            setTrainerMode('servo');
-            setServoInput(pos);
-            await ant.moveServo(pos);
-          }}
-          onRecordMarker={ant.recordMarker}
-        />
-      ) : activeTab === 'ride' ? (
-        <RideView
-          activeDevice={ant.activeDevice}
-          connectionState={ant.deviceConnectionState}
-          powerMeterDevice={ant.powerMeterDevice}
-          powerMeterConnectionState={ant.powerMeterConnectionState}
-          powerMeterTelemetry={ant.powerMeterTelemetry}
-          busy={ant.busy}
-          screenAwake={wakeLock.active}
-          extraInfo={ant.extraInfo}
-          telemetry={ant.telemetry}
-          rideSamples={ant.rideSamples}
-          rideStats={ant.rideStats}
-          trainerMode={trainerMode}
-          ergWatts={Number(powerInput) || 0}
-          gradePct={Number(gradeInput) || 0}
-          basicPct={Number(resInput) || 0}
-          onErgWattsChange={(w) => setPowerInput(String(w))}
-          onGradePctChange={(g) => setGradeInput(String(g))}
-          onBasicPctChange={(p) => setResInput(String(p))}
-          onResetRide={ant.resetRide}
-          onSetTargetPower={async (w) => {
-            setTrainerMode('erg');
-            setPowerInput(String(w));
-            await ant.setTargetPower(w);
-          }}
-          onSetTrackResistance={async (g) => {
-            setTrainerMode('grade');
-            setGradeInput(String(g));
-            await ant.setTrackResistance(g);
-          }}
-          onSetBasicResistance={async (p) => {
-            setTrainerMode('resistance');
-            setResInput(String(p));
-            await ant.setBasicResistance(p);
-          }}
-          onMoveServo={async (pos) => {
-            setTrainerMode('servo');
-            setServoInput(pos);
-            await ant.moveServo(pos);
-          }}
-        />
-      ) : (
-      <div className="grid">
-        {/* Scanner & Connection */}
-        <section className="card">
-          <div className="card-header">
-            <h2>1. Scan &amp; Connect</h2>
-            <div className="row">
-              <label className="checkbox-item">
-                <input
-                  type="checkbox"
-                  checked={showAllDevices}
-                  onChange={(e) => setShowAllDevices(e.target.checked)}
+        <div className="md-rail-footer">
+          <div className="md-rail-status-card">
+            <div className="md-rail-status-row">
+              <span className={`md-status-dot ${ant.stickConnected ? 'ok' : ''}`} />
+              <span>{ant.stickConnected ? ant.stickName : 'USB Disconnected'}</span>
+            </div>
+            {ant.activeDevice && (
+              <div className="md-rail-status-row">
+                <span className={`md-status-dot ${devicePillClass}`} />
+                <span>
+                  Roller {ant.activeDevice.deviceId || 'Any'}
+                  {devicePillStatus}
+                </span>
+              </div>
+            )}
+            {ant.powerMeterDevice && (
+              <div className="md-rail-status-row">
+                <span
+                  className={`md-status-dot ${
+                    ant.powerMeterConnectionState === 'connected'
+                      ? 'ok'
+                      : ant.powerMeterConnectionState === 'searching'
+                        ? 'warn'
+                        : 'danger'
+                  }`}
                 />
-                Show all ANT+
-              </label>
-              {!ant.scanning ? (
+                <span>
+                  PM {ant.powerMeterDevice.deviceId || 'Any'}
+                  {ant.powerMeterConnectionState === 'connected' &&
+                  ant.powerMeterTelemetry?.instantPowerW !== undefined
+                    ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                    : ''}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="md-icon-btn"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+          >
+            {theme === 'dark' ? <SunIcon size={20} /> : <MoonIcon size={20} />}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="md-main-wrap">
+        {/* M3 Top App Bar */}
+        <header className="md-top-app-bar">
+          <div className="md-top-bar-leading">
+            <span className="md-brand-mark md-mobile-brand" aria-hidden="true">
+              <BikeIcon size={20} />
+            </span>
+            <h1 className="md-top-bar-title">{currentNav.title}</h1>
+          </div>
+
+          <div className="md-top-bar-actions">
+            <span className={`md-chip ${ant.stickConnected ? 'ok' : ''}`}>
+              <UsbIcon size={16} />
+              {ant.stickConnected ? ant.stickName : 'USB Off'}
+            </span>
+
+            {ant.activeDevice && (
+              <span className={`md-chip ${devicePillClass}`}>
+                <SensorsIcon size={16} />
+                Roller {ant.activeDevice.deviceId || 'Wildcard'} ·{' '}
+                {DEVICE_TYPE_LABELS[ant.activeDevice.deviceType] ??
+                  `0x${ant.activeDevice.deviceType.toString(16)}`}
+                {devicePillStatus}
+              </span>
+            )}
+
+            {ant.powerMeterDevice && (
+              <span className={`md-chip ${pmPillClass}`}>
+                <BoltIcon size={16} />
+                PM {ant.powerMeterDevice.deviceId || 'Wildcard'}
+                {ant.powerMeterConnectionState === 'connected' &&
+                ant.powerMeterTelemetry?.instantPowerW !== undefined
+                  ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                  : ant.powerMeterConnectionState === 'searching'
+                    ? ' · Searching…'
+                    : ant.powerMeterConnectionState === 'lost'
+                      ? ' · No signal'
+                      : ''}
+              </span>
+            )}
+
+            {ant.stickConnected &&
+              (!ant.recording ? (
                 <button
-                  className="btn primary sm"
-                  onClick={() => void ant.startScan()}
-                  disabled={!ant.stickConnected || ant.busy}
+                  type="button"
+                  className="md-btn md-btn-tonal sm"
+                  onClick={() => void ant.startRecording(true)}
+                  title={
+                    ant.fileSystemSaveSupported
+                      ? 'Stream all ANT+ messages to a .jsonl file on disk'
+                      : 'Record all ANT+ messages and download as .jsonl when stopped'
+                  }
                 >
-                  Scan
+                  <RecordDotIcon size={14} />
+                  Record ANT Log
                 </button>
               ) : (
-                <button className="btn sm" onClick={() => void ant.stopScan()}>
-                  Stop Scan
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="device-list">
-            {listedDevices.length === 0 ? (
-              <div className="muted">
-                {ant.scanning
-                  ? 'Listening for ANT+ broadcasts…'
-                  : 'Click Scan to discover nearby rollers, or connect manually below.'}
-              </div>
-            ) : (
-              listedDevices.map((d) => {
-                const isSelectedRoller =
-                  ant.activeDevice?.deviceId === d.deviceId &&
-                  ant.activeDevice?.deviceType === d.deviceType;
-                const isSelectedPm =
-                  ant.powerMeterDevice?.deviceId === d.deviceId &&
-                  ant.powerMeterDevice?.deviceType === d.deviceType;
-                const borderColor = isSelectedRoller
-                  ? ant.deviceConnectionState === 'connected'
-                    ? 'rgba(34, 197, 94, 0.5)'
-                    : ant.deviceConnectionState === 'searching'
-                      ? 'rgba(245, 158, 11, 0.5)'
-                      : 'rgba(239, 68, 68, 0.55)'
-                  : isSelectedPm
-                    ? ant.powerMeterConnectionState === 'connected'
-                      ? 'rgba(192, 132, 252, 0.55)'
-                      : ant.powerMeterConnectionState === 'searching'
-                        ? 'rgba(245, 158, 11, 0.5)'
-                        : 'rgba(239, 68, 68, 0.55)'
-                    : undefined;
-                return (
-                  <div
-                    className="device-item"
-                    key={`${d.deviceId}-${d.deviceType}`}
-                    style={borderColor ? { borderColor } : undefined}
-                  >
-                    <div>
-                      <strong>ID {d.deviceId || 'Wildcard'}</strong>{' '}
-                      <span className="muted">
-                        {DEVICE_TYPE_LABELS[d.deviceType] ?? `0x${d.deviceType.toString(16)}`}
-                      </span>
-                    </div>
-                    {isSelectedRoller ? (
-                      <div className="row">
-                        {ant.deviceConnectionState === 'connected' && (
-                          <span className="pill ok">Roller Connected</span>
-                        )}
-                        {ant.deviceConnectionState === 'searching' && (
-                          <span className="pill warn">Searching…</span>
-                        )}
-                        {ant.deviceConnectionState === 'lost' && (
-                          <>
-                            <span className="pill danger">Disconnected (No signal)</span>
-                            <button
-                              className="btn primary sm"
-                              onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
-                              disabled={ant.busy}
-                            >
-                              Reconnect
-                            </button>
-                          </>
-                        )}
-                        <button
-                          className="btn sm"
-                          onClick={() => void ant.disconnectDevice()}
-                          disabled={ant.busy}
-                        >
-                          Disconnect
-                        </button>
-                      </div>
-                    ) : isSelectedPm ? (
-                      <div className="row">
-                        {ant.powerMeterConnectionState === 'connected' && (
-                          <span className="pill ok">
-                            PM Connected
-                            {ant.powerMeterTelemetry?.instantPowerW !== undefined
-                              ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
-                              : ''}
-                          </span>
-                        )}
-                        {ant.powerMeterConnectionState === 'searching' && (
-                          <span className="pill warn">PM Searching…</span>
-                        )}
-                        {ant.powerMeterConnectionState === 'lost' && (
-                          <>
-                            <span className="pill danger">PM No signal</span>
-                            <button
-                              className="btn primary sm"
-                              onClick={() => void ant.connectPowerMeter(d.deviceId)}
-                              disabled={ant.busy}
-                            >
-                              Reconnect
-                            </button>
-                          </>
-                        )}
-                        <button
-                          className="btn sm"
-                          onClick={() => void ant.disconnectPowerMeter()}
-                          disabled={ant.busy}
-                        >
-                          Disconnect
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="row">
-                        <button
-                          className="btn primary sm"
-                          onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
-                          disabled={ant.busy}
-                        >
-                          Connect Roller
-                        </button>
-                        {d.deviceType === DeviceType.BIKE_POWER && (
-                          <button
-                            className="btn sm"
-                            onClick={() => void ant.connectPowerMeter(d.deviceId)}
-                            disabled={ant.busy}
-                            title="Pair as external Bike Power meter on ANT+ Channel 1"
-                          >
-                            Pair as PM
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="row">
-            <input
-              type="number"
-              value={manualId}
-              onChange={(e) => setManualId(e.target.value)}
-              placeholder="Device ID (0=any)"
-              style={{ width: 130 }}
-            />
-            <select
-              value={manualType}
-              onChange={(e) => setManualType(Number(e.target.value))}
-            >
-              <option value={DeviceType.BIKE_POWER}>Bike Power (0x0B)</option>
-              <option value={DeviceType.FEC}>FE-C (0x11)</option>
-            </select>
-            <button
-              className="btn sm"
-              onClick={() => void ant.connectDevice(Number(manualId) || 0, manualType)}
-              disabled={!ant.stickConnected || ant.busy}
-            >
-              Direct Connect Roller
-            </button>
-          </div>
-
-          <div className="row" style={{ marginTop: 8 }}>
-            <input
-              type="number"
-              value={manualPmId}
-              onChange={(e) => setManualPmId(e.target.value)}
-              placeholder="PM ID (0=any)"
-              style={{ width: 130 }}
-            />
-            <button
-              className="btn sm"
-              onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
-              disabled={!ant.stickConnected || ant.busy}
-              title="Open ANT+ Channel 1 for an external Bike Power meter"
-            >
-              Pair Power Meter (Ch 1)
-            </button>
-            {ant.powerMeterDevice && (
-              <button
-                className="btn sm"
-                onClick={() => void ant.disconnectPowerMeter()}
-                disabled={ant.busy}
-              >
-                Unpair PM
-              </button>
-            )}
-          </div>
-        </section>
-
-        {/* Live Telemetry & Servo Control */}
-        <section className="card">
-          <div className="card-header">
-            <h2>2. Servo &amp; Live Telemetry</h2>
-            <div className="row">
-              <button
-                className="btn sm"
-                onClick={() => void ant.blinkLed()}
-                disabled={!ant.activeDevice || ant.busy}
-              >
-                Blink LED
-              </button>
-            </div>
-          </div>
-
-          <div className="metrics">
-            <div className="metric">
-              <div className="metric-label">Servo Pos</div>
-              <div className="metric-value hero">
-                {ant.extraInfo ? ant.extraInfo.servoPosition : '—'}
-              </div>
-            </div>
-            <div className="metric">
-              <div className="metric-label">Temp</div>
-              <div className="metric-value">
-                {ant.extraInfo ? `${ant.extraInfo.temperature}°C` : '—'}
-              </div>
-            </div>
-            <div className="metric">
-              <div className="metric-label">Mode / Target</div>
-              <div className="metric-value" style={{ fontSize: '1.05rem' }}>
-                {ant.extraInfo
-                  ? `${RESISTANCE_MODE_LABELS[ant.extraInfo.resistanceMode] ?? ant.extraInfo.resistanceMode} (${ant.extraInfo.target})`
-                  : '—'}
-              </div>
-            </div>
-            <div className="metric">
-              <div className="metric-label">Power</div>
-              <div className="metric-value">
-                {ant.telemetry.instantPowerW !== undefined ? `${ant.telemetry.instantPowerW}W` : '—'}
-              </div>
-            </div>
-          </div>
-
-          <div className="field">
-            <label>Trainer Mode</label>
-            <div className="row">
-              {(
-                [
-                  ['servo', 'Direct Servo'],
-                  ['erg', 'ERG (Watts)'],
-                  ['resistance', 'Basic (%)'],
-                  ['grade', 'Grade (Sim %)'],
-                ] as const
-              ).map(([mode, label]) => (
                 <button
-                  key={mode}
-                  className={`btn sm ${trainerMode === mode ? 'primary' : ''}`}
-                  onClick={() => setTrainerMode(mode)}
-                  disabled={mode !== 'servo' && !isFec}
-                  title={mode !== 'servo' && !isFec ? 'Requires FE-C (0x11) connection' : undefined}
+                  type="button"
+                  className="md-btn md-btn-danger sm"
+                  onClick={() => void ant.stopRecording()}
+                  title={`Recording to ${ant.recordingFilename}`}
                 >
-                  {label}
+                  <StopIcon size={14} />
+                  Stop Rec ({ant.recordedPacketCount.toLocaleString()})
                 </button>
               ))}
-            </div>
 
-            {trainerMode === 'servo' && (
-              <>
-                <input
-                  type="range"
-                  min={SERVO_LIMITS.MAX_RESISTANCE}
-                  max={SERVO_LIMITS.PARKED_OFF}
-                  step={10}
-                  value={Math.min(
-                    SERVO_LIMITS.PARKED_OFF,
-                    Math.max(SERVO_LIMITS.MAX_RESISTANCE, servoInput),
-                  )}
-                  onChange={(e) => setServoInput(Number(e.target.value))}
-                />
-                <div className="row">
-                  <input
-                    type="number"
-                    min={0}
-                    max={65535}
-                    value={servoInput}
-                    onChange={(e) => setServoInput(Number(e.target.value))}
-                    style={{ width: 110 }}
-                  />
-                  <button
-                    className="btn primary"
-                    onClick={() => void ant.moveServo(servoInput)}
-                    disabled={!ant.activeDevice || ant.busy}
-                  >
-                    Move Servo
-                  </button>
-                  <button
-                    className="btn sm"
-                    onClick={() => {
-                      setServoInput(SERVO_LIMITS.MAX_RESISTANCE);
-                      void ant.moveServo(SERVO_LIMITS.MAX_RESISTANCE);
-                    }}
-                    disabled={!ant.activeDevice || ant.busy}
-                  >
-                    800 (Max Res)
-                  </button>
-                  <button
-                    className="btn sm"
-                    onClick={() => {
-                      setServoInput(SERVO_LIMITS.MIN_RESISTANCE);
-                      void ant.moveServo(SERVO_LIMITS.MIN_RESISTANCE);
-                    }}
-                    disabled={!ant.activeDevice || ant.busy}
-                  >
-                    1600 (Min Res)
-                  </button>
-                  <button
-                    className="btn sm"
-                    onClick={() => {
-                      setServoInput(SERVO_LIMITS.PARKED_OFF);
-                      void ant.moveServo(SERVO_LIMITS.PARKED_OFF);
-                    }}
-                    disabled={!ant.activeDevice || ant.busy}
-                  >
-                    2000 (Park)
-                  </button>
-                </div>
-              </>
-            )}
+            <button
+              type="button"
+              className={`md-btn sm md-mobile-usb-btn ${
+                ant.stickConnected ? 'md-btn-danger' : 'md-btn-filled'
+              }`}
+              onClick={handleToggleUsb}
+              disabled={(!ant.stickConnected && !ant.webUsbSupported) || ant.busy}
+            >
+              <UsbIcon size={16} />
+              {ant.stickConnected ? 'Disconnect' : 'Connect USB'}
+            </button>
 
-            {trainerMode === 'erg' && (
-              <div className="field-row" style={{ marginTop: 6 }}>
-                <input
-                  type="number"
-                  min={0}
-                  max={2000}
-                  step={5}
-                  value={powerInput}
-                  onChange={(e) => setPowerInput(e.target.value)}
-                  placeholder="Watts"
-                />
-                <button
-                  className="btn primary"
-                  onClick={() => void ant.setTargetPower(Number(powerInput))}
-                  disabled={!ant.activeDevice || ant.busy}
-                >
-                  Set ERG ({powerInput} W)
-                </button>
-              </div>
-            )}
-
-            {trainerMode === 'resistance' && (
-              <div className="field-row" style={{ marginTop: 6 }}>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  value={resInput}
-                  onChange={(e) => setResInput(e.target.value)}
-                  placeholder="0..100%"
-                />
-                <button
-                  className="btn primary"
-                  onClick={() => void ant.setBasicResistance(Number(resInput))}
-                  disabled={!ant.activeDevice || ant.busy}
-                >
-                  Set Resistance ({resInput}%)
-                </button>
-              </div>
-            )}
-
-            {trainerMode === 'grade' && (
-              <div className="field-row" style={{ marginTop: 6 }}>
-                <input
-                  type="number"
-                  min={-20}
-                  max={25}
-                  step={0.5}
-                  value={gradeInput}
-                  onChange={(e) => setGradeInput(e.target.value)}
-                  placeholder="Grade %"
-                />
-                <button
-                  className="btn primary"
-                  onClick={() => void ant.setTrackResistance(Number(gradeInput))}
-                  disabled={!ant.activeDevice || ant.busy}
-                >
-                  Set Grade ({gradeInput}%)
-                </button>
-              </div>
-            )}
+            <button
+              type="button"
+              className="md-icon-btn md-mobile-usb-btn"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            >
+              {theme === 'dark' ? <SunIcon size={20} /> : <MoonIcon size={20} />}
+            </button>
           </div>
-        </section>
+        </header>
 
-        {/* Firmware & Calibration Read/Write */}
-        <section className="card span-2">
-          <div className="card-header">
-            <h2>3. Firmware &amp; Calibration (Read / Write)</h2>
-            <div className="row">
-              <label className="checkbox-item">
-                <input
-                  type="checkbox"
-                  checked={persistSettings}
-                  onChange={(e) => setPersistSettings(e.target.checked)}
-                />
-                Persist to Flash
-              </label>
-              <button
-                className="btn primary sm"
-                onClick={() => void ant.readAllCalibration()}
-                disabled={!ant.activeDevice || ant.busy}
-              >
-                Read All from Device
-              </button>
-              <button
-                className="btn sm"
-                onClick={handleBackupSettings}
-                disabled={!hasSettingsToBackup || ant.busy}
-                title="Download current device settings as JSON"
-              >
-                Backup JSON
-              </button>
-              <button
-                className="btn sm"
-                onClick={() => restoreInputRef.current?.click()}
-                disabled={!ant.activeDevice || ant.busy}
-                title="Load and write settings from a JSON backup file"
-              >
-                Restore JSON
-              </button>
-              <input
-                ref={restoreInputRef}
-                type="file"
-                accept=".json,application/json"
-                style={{ display: 'none' }}
-                onChange={(e) => void handleRestoreFile(e.target.files?.[0] ?? null)}
-              />
-            </div>
-          </div>
-
-          <div className="metrics">
-            <div className="metric">
-              <div className="metric-label">Firmware</div>
-              <div className="metric-value">{ant.productInfo?.swRevision ?? '—'}</div>
-            </div>
-            <div className="metric">
-              <div className="metric-label">Serial</div>
-              <div className="metric-value">
-                {ant.productInfo ? ant.productInfo.serialNumber : '—'}
-              </div>
-            </div>
-            <div className="metric">
-              <div className="metric-label">HW / Model</div>
-              <div className="metric-value">
-                {ant.manufacturerInfo
-                  ? `${ant.manufacturerInfo.hwRevision} / ${ant.manufacturerInfo.modelNumber}`
-                  : '—'}
-              </div>
-            </div>
-            <div className="metric">
-              <div className="metric-label">Battery</div>
-              <div className="metric-value">
-                {ant.batteryStatus
-                  ? `${ant.batteryStatus.voltage.toFixed(2)}V (${ant.batteryStatus.statusLabel})`
-                  : '—'}
-              </div>
-            </div>
-            {!isFec && (
-              <div className="metric">
-                <div className="metric-label">Last Error</div>
-                <div className="metric-value">
-                  {ant.legacyCal.lastError !== undefined ? ant.legacyCal.lastError : '—'}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {!isFec ? (
-            <>
-              <div className="form-grid">
-                <fieldset
-                  className="field"
-                  disabled={!ant.activeDevice || ant.busy || ant.legacyCal.crrSlope === undefined}
-                >
-                  <label>Crr Calibration (Subpage 16 — Slope / Intercept)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      placeholder="Slope"
-                      value={crrSlope}
-                      onChange={(e) => setCrrSlope(e.target.value)}
-                    />
-                    <input
-                      type="number"
-                      placeholder="Intercept"
-                      value={crrIntercept}
-                      onChange={(e) => setCrrIntercept(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() =>
-                        void ant.writeLegacyCrr(Number(crrSlope), Number(crrIntercept))
-                      }
-                      disabled={!crrSlope || !crrIntercept}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-
-                <fieldset
-                  className="field"
-                  disabled={
-                    !ant.activeDevice || ant.busy || ant.legacyCal.totalWeightKg === undefined
-                  }
-                >
-                  <label>Total Weight kg (Subpage 18)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="e.g. 85.00"
-                      value={weightKg}
-                      onChange={(e) => setWeightKg(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() => void ant.writeLegacyWeight(Number(weightKg))}
-                      disabled={!weightKg}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-
-                <fieldset
-                  className="field"
-                  disabled={
-                    !ant.activeDevice || ant.busy || ant.legacyCal.wheelSizeMm === undefined
-                  }
-                >
-                  <label>Wheel Size mm (Subpage 19)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      placeholder="e.g. 2096"
-                      value={wheelMm}
-                      onChange={(e) => setWheelMm(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() => void ant.writeLegacyWheelSize(Number(wheelMm))}
-                      disabled={!wheelMm}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-
-                <fieldset
-                  className="field"
-                  disabled={
-                    !ant.activeDevice || ant.busy || ant.legacyCal.servoOffset === undefined
-                  }
-                >
-                  <label>Servo Offset (Subpage 23 — signed int16)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      placeholder="e.g. 0"
-                      value={servoOffset}
-                      onChange={(e) => setServoOffset(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() => void ant.writeLegacyServoOffset(Number(servoOffset))}
-                      disabled={!servoOffset}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-
-                <fieldset
-                  className="field"
-                  disabled={!ant.activeDevice || ant.busy || ant.legacyCal.drag === undefined}
-                >
-                  <label>Drag Coeff (Subpage 30 — float32)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      step="0.0001"
-                      placeholder="e.g. 0.001"
-                      value={dragVal}
-                      onChange={(e) => setDragVal(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() => void ant.writeLegacyDrag(Number(dragVal))}
-                      disabled={!dragVal}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-
-                <fieldset
-                  className="field"
-                  disabled={!ant.activeDevice || ant.busy || ant.legacyCal.rr === undefined}
-                >
-                  <label>Rolling Resistance RR (Subpage 31 — float32)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      step="0.0001"
-                      placeholder="e.g. 0.004"
-                      value={rrVal}
-                      onChange={(e) => setRrVal(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() => void ant.writeLegacyRr(Number(rrVal))}
-                      disabled={!rrVal}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-
-                <fieldset
-                  className="field"
-                  disabled={!ant.activeDevice || ant.busy || ant.legacyCal.gapOffset === undefined}
-                >
-                  <label>Magnet Gap Offset (Subpage 32)</label>
-                  <div className="field-row">
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="e.g. 0.00"
-                      value={gapOffset}
-                      onChange={(e) => setGapOffset(e.target.value)}
-                    />
-                    <button
-                      className="btn sm"
-                      onClick={() => void ant.writeLegacyGapOffset(Number(gapOffset))}
-                      disabled={!gapOffset}
-                    >
-                      Write
-                    </button>
-                  </div>
-                </fieldset>
-              </div>
-
-              <fieldset
-                className="field"
-                disabled={
-                  !ant.activeDevice || ant.busy || ant.legacyCal.settingsFlags === undefined
-                }
-              >
-                <label>
-                  Settings Flags (Subpage 17 — 0x{settingsFlags.toString(16).toUpperCase()})
-                </label>
-                <div className="checkbox-grid">
-                  {SETTINGS_OPTIONS.map((opt) => (
-                    <label className="checkbox-item" key={opt.bit}>
-                      <input
-                        type="checkbox"
-                        checked={(settingsFlags & opt.bit) !== 0}
-                        onChange={() => toggleSettingBit(opt.bit)}
-                      />
-                      {opt.label}
-                    </label>
-                  ))}
-                </div>
-                <div className="row" style={{ marginTop: 6 }}>
-                  <button
-                    className="btn primary sm"
-                    onClick={() => void ant.writeLegacySettings(settingsFlags, persistSettings)}
-                  >
-                    Write Settings
-                  </button>
-                </div>
-              </fieldset>
-            </>
-          ) : (
-            <div className="form-grid">
-              <fieldset
-                className="field"
-                disabled={!ant.activeDevice || ant.busy || ant.fecSettings === null}
-              >
-                <label>
-                  FE-C IRT Settings (Page 0xF2)
-                  {ant.fecSettings === null ? ' — Click Read All' : ''}
-                </label>
-                <div className="row" style={{ alignItems: 'flex-end' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Drag</label>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      placeholder="Drag"
-                      value={dragVal}
-                      onChange={(e) => setDragVal(e.target.value)}
-                      style={{ width: 110 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>RR</label>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      placeholder="RR"
-                      value={rrVal}
-                      onChange={(e) => setRrVal(e.target.value)}
-                      style={{ width: 110 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Servo Offset</label>
-                    <input
-                      type="number"
-                      placeholder="Servo Offset"
-                      value={servoOffset}
-                      onChange={(e) => setServoOffset(e.target.value)}
-                      style={{ width: 115 }}
-                    />
-                  </div>
-                  <button
-                    className="btn primary sm"
-                    onClick={() =>
-                      void ant.writeFecSettings({
-                        drag: dragVal ? Number(dragVal) : undefined,
-                        rr: rrVal ? Number(rrVal) : undefined,
-                        servoOffset: servoOffset ? Number(servoOffset) : undefined,
-                        settingsFlags,
-                        persist: persistSettings,
-                      })
-                    }
-                  >
-                    Write 0xF2
-                  </button>
-                </div>
-              </fieldset>
-
-              <fieldset
-                className="field"
-                disabled={!ant.activeDevice || ant.busy || ant.fecUserConfig === null}
-              >
-                <label>
-                  FE-C User Config (Page 0x37)
-                  {ant.fecUserConfig === null ? ' — Click Read All' : ''}
-                </label>
-                <div className="row" style={{ alignItems: 'flex-end' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Rider (kg)</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      placeholder="Rider kg"
-                      value={weightKg}
-                      onChange={(e) => setWeightKg(e.target.value)}
-                      style={{ width: 115 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Bike (kg)</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      placeholder="Bike kg"
-                      value={fecBikeWeight}
-                      onChange={(e) => setFecBikeWeight(e.target.value)}
-                      style={{ width: 115 }}
-                    />
-                  </div>
-                  <button
-                    className="btn primary sm"
-                    onClick={() =>
-                      void ant.writeFecUserConfig({
-                        userWeightKg: weightKg ? Number(weightKg) : undefined,
-                        bikeWeightKg: fecBikeWeight ? Number(fecBikeWeight) : undefined,
-                      })
-                    }
-                  >
-                    Write 0x37
-                  </button>
-                </div>
-              </fieldset>
-
-              <fieldset
-                className="field"
-                style={{ gridColumn: '1 / -1' }}
-                disabled={!ant.activeDevice || ant.busy || ant.fecPowerAdjust === null}
-              >
-                <label>
-                  FE-C Power Meter Pairing &amp; Adjust (Page 0xF3) —{' '}
-                  {ant.fecPowerAdjust === null
-                    ? 'Click Read All'
-                    : ant.extraInfo?.powerMeterConnected
-                      ? 'PM Connected'
-                      : 'PM Not Connected'}
-                </label>
-                <div className="row">
-                  <label className="checkbox-item">
-                    <input
-                      type="radio"
-                      name="pmMode"
-                      checked={pmMode === 'auto'}
-                      onChange={() => setPmMode('auto')}
-                    />
-                    Auto-connect any (ID 0)
-                  </label>
-                  <label className="checkbox-item">
-                    <input
-                      type="radio"
-                      name="pmMode"
-                      checked={pmMode === 'specific'}
-                      onChange={() => setPmMode('specific')}
-                    />
-                    Specific ID
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65534}
-                    disabled={pmMode !== 'specific'}
-                    value={pmIdInput}
-                    onChange={(e) => setPmIdInput(e.target.value)}
-                    placeholder="PM ANT+ ID"
-                    style={{ width: 120 }}
-                  />
-                  <label className="checkbox-item">
-                    <input
-                      type="radio"
-                      name="pmMode"
-                      checked={pmMode === 'disabled'}
-                      onChange={() => setPmMode('disabled')}
-                    />
-                    Disabled (65535)
-                  </label>
-                </div>
-                <div className="row" style={{ marginTop: 8, alignItems: 'flex-end' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Adjust (s)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={254}
-                      value={pmAdjustSec}
-                      onChange={(e) => setPmAdjustSec(e.target.value)}
-                      style={{ width: 95 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Average (s)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={126}
-                      value={pmAverageSec}
-                      onChange={(e) => setPmAverageSec(e.target.value)}
-                      style={{ width: 95 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Smoothing</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={255}
-                      value={pmSmoothing}
-                      onChange={(e) => setPmSmoothing(e.target.value)}
-                      style={{ width: 95 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <label style={{ fontSize: '0.72rem' }}>Min Spd (0.1 m/s)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={255}
-                      value={pmMinSpeed}
-                      onChange={(e) => setPmMinSpeed(e.target.value)}
-                      style={{ width: 115 }}
-                    />
-                  </div>
-                  <button
-                    className="btn primary sm"
-                    onClick={() => {
-                      const resolvedId =
-                        pmMode === 'auto'
-                          ? 0
-                          : pmMode === 'disabled'
-                            ? 0xffff
-                            : Number(pmIdInput) || 0;
-                      void ant.writeFecPowerAdjust({
-                        powerMeterId: resolvedId,
-                        adjustSeconds: Number(pmAdjustSec) || 0,
-                        averageSeconds: Number(pmAverageSec) || 0,
-                        servoSmoothingSteps: Number(pmSmoothing) || 0,
-                        minAdjustSpeedMps: Number(pmMinSpeed) || 0,
-                        persist: persistSettings,
-                      });
-                    }}
-                  >
-                    Write 0xF3
-                  </button>
-                </div>
-              </fieldset>
+        <main className="md-content">
+          {!ant.webUsbSupported && (
+            <div className="md-banner error" role="alert">
+              <span className="md-banner-icon">
+                <WarningIcon size={20} />
+              </span>
+              <span>
+                WebUSB is unavailable in this browser. Open this PWA in Chrome, Chromium, Edge, or
+                Brave (desktop or Android with USB-C OTG).
+              </span>
             </div>
           )}
-        </section>
 
-        {/* Firmware Update (BLE DFU — Bootloader v1.3+) */}
-        <section className="card span-2">
-          <div className="card-header">
-            <h2>4. Firmware Update (BLE DFU · Bootloader v1.3+)</h2>
-            <span className={`pill ${webBleSupported ? 'ok' : 'warn'}`}>
-              {webBleSupported ? 'Web Bluetooth Ready' : 'Web Bluetooth Unavailable'}
+          {ant.error && (
+            <div className="md-banner error" role="alert">
+              <span className="md-banner-icon">
+                <WarningIcon size={20} />
+              </span>
+              <span>{ant.error}</span>
+            </div>
+          )}
+
+          <div className="md-banner info" role="status" aria-live="polite">
+            <span className="md-banner-icon">
+              <InfoIcon size={18} />
             </span>
+            <span>{ant.statusMessage}</span>
           </div>
 
-          {!webBleSupported && (
-            <div className="banner error">
-              Web Bluetooth is disabled in this browser. On Linux Chromium, enable{' '}
-              <code>chrome://flags/#enable-web-bluetooth</code> and restart (on Android Chrome it
-              works out of the box).
-            </div>
-          )}
-
-          {dfuError && (
-            <div className="banner error">
-              <div>{dfuError}</div>
-              {dfuFallbackUrl && (
-                <div style={{ marginTop: 6 }}>
-                  <a
-                    href={dfuFallbackUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ color: 'var(--accent)', fontWeight: 600 }}
-                  >
-                    Download .zip directly from GitHub
-                  </a>{' '}
-                  and then switch to <strong>Local File</strong> to load it.
-                </div>
-              )}
-            </div>
-          )}
-
-          {ghWarning && dfuSource === 'github' && <div className="banner">{ghWarning}</div>}
-
-          <div className="row">
-            <button
-              className={`btn sm ${dfuSource === 'local' ? 'primary' : ''}`}
-              disabled={dfuFlashing || ghDownloading}
-              onClick={() => {
-                setDfuSource('local');
-                setDfuError(null);
-                setDfuFallbackUrl(null);
+          {activeTab === 'calibration' ? (
+            <CalibrationLabView
+              activeDevice={ant.activeDevice}
+              connectionState={ant.deviceConnectionState}
+              powerMeterDevice={ant.powerMeterDevice}
+              powerMeterConnectionState={ant.powerMeterConnectionState}
+              powerMeterTelemetry={ant.powerMeterTelemetry}
+              busy={ant.busy}
+              screenAwake={wakeLock.active}
+              recording={ant.recording}
+              extraInfo={ant.extraInfo}
+              telemetry={ant.telemetry}
+              onMoveServo={async (pos) => {
+                setTrainerMode('servo');
+                setServoInput(pos);
+                await ant.moveServo(pos);
               }}
-            >
-              Local File
-            </button>
-            <button
-              className={`btn sm ${dfuSource === 'github' ? 'primary' : ''}`}
-              disabled={dfuFlashing || ghDownloading}
-              onClick={() => setDfuSource('github')}
-            >
-              GitHub Releases ({IRT_GITHUB_SLUG})
-            </button>
-            {dfuSource === 'github' && (
-              <>
-                <button
-                  className="btn sm"
-                  disabled={ghLoadingList || ghDownloading || dfuFlashing}
-                  onClick={() => void loadGithubReleases()}
-                >
-                  {ghLoadingList ? 'Checking…' : 'Refresh'}
-                </button>
-                <a
-                  href={IRT_RELEASES_PAGE_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="muted"
-                  style={{ fontSize: '0.82rem' }}
-                >
-                  View releases ↗
-                </a>
-              </>
-            )}
-          </div>
-
-          {dfuSource === 'local' ? (
-            <div className="row">
-              <input
-                type="file"
-                accept=".zip,.bin"
-                disabled={dfuFlashing}
-                onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
-              />
-            </div>
-          ) : ghLoadingList && ghReleases.length === 0 ? (
-            <div className="muted">Fetching releases from github.com/{IRT_GITHUB_SLUG}…</div>
-          ) : ghReleases.length === 0 ? (
-            <div className="muted">
-              No published releases with <code>.zip</code> DFU binaries found in{' '}
-              <a
-                href={IRT_RELEASES_PAGE_URL}
-                target="_blank"
-                rel="noreferrer"
-                style={{ color: 'var(--accent)' }}
-              >
-                github.com/{IRT_GITHUB_SLUG}/releases
-              </a>
-              .
-            </div>
+              onRecordMarker={ant.recordMarker}
+            />
+          ) : activeTab === 'ride' ? (
+            <RideView
+              activeDevice={ant.activeDevice}
+              connectionState={ant.deviceConnectionState}
+              powerMeterDevice={ant.powerMeterDevice}
+              powerMeterConnectionState={ant.powerMeterConnectionState}
+              powerMeterTelemetry={ant.powerMeterTelemetry}
+              busy={ant.busy}
+              screenAwake={wakeLock.active}
+              extraInfo={ant.extraInfo}
+              telemetry={ant.telemetry}
+              rideSamples={ant.rideSamples}
+              rideStats={ant.rideStats}
+              trainerMode={trainerMode}
+              ergWatts={Number(powerInput) || 0}
+              gradePct={Number(gradeInput) || 0}
+              basicPct={Number(resInput) || 0}
+              onErgWattsChange={(w) => setPowerInput(String(w))}
+              onGradePctChange={(g) => setGradeInput(String(g))}
+              onBasicPctChange={(p) => setResInput(String(p))}
+              onResetRide={ant.resetRide}
+              onSetTargetPower={async (w) => {
+                setTrainerMode('erg');
+                setPowerInput(String(w));
+                await ant.setTargetPower(w);
+              }}
+              onSetTrackResistance={async (g) => {
+                setTrainerMode('grade');
+                setGradeInput(String(g));
+                await ant.setTrackResistance(g);
+              }}
+              onSetBasicResistance={async (p) => {
+                setTrainerMode('resistance');
+                setResInput(String(p));
+                await ant.setBasicResistance(p);
+              }}
+              onMoveServo={async (pos) => {
+                setTrainerMode('servo');
+                setServoInput(pos);
+                await ant.moveServo(pos);
+              }}
+            />
           ) : (
-            <div className="row">
-              <select
-                value={selectedGhRelease?.tagName ?? ''}
-                disabled={ghDownloading || dfuFlashing}
-                onChange={(e) => {
-                  const nextTag = e.target.value;
-                  setSelectedReleaseTag(nextTag);
-                  const nextRel = ghReleases.find((r) => r.tagName === nextTag);
-                  setSelectedAssetName(nextRel?.assets[0]?.name ?? '');
-                }}
-              >
-                {ghReleases.map((rel) => {
-                  const dateTag = rel.publishedAt ? ` · ${rel.publishedAt.slice(0, 10)}` : '';
-                  const preTag = rel.prerelease ? ' (pre-release)' : '';
-                  const label =
-                    rel.name && rel.name !== rel.tagName
-                      ? `${rel.tagName} — ${rel.name}${dateTag}${preTag}`
-                      : `${rel.tagName}${dateTag}${preTag}`;
-                  return (
-                    <option key={rel.tagName} value={rel.tagName}>
-                      {label}
-                    </option>
-                  );
-                })}
-              </select>
-
-              {selectedGhRelease && selectedGhRelease.assets.length > 1 ? (
-                <select
-                  value={selectedGhAsset?.name ?? ''}
-                  disabled={ghDownloading || dfuFlashing}
-                  onChange={(e) => setSelectedAssetName(e.target.value)}
-                >
-                  {selectedGhRelease.assets.map((asset) => (
-                    <option key={asset.name} value={asset.name}>
-                      {asset.name} ({formatBytes(asset.size)})
-                    </option>
-                  ))}
-                </select>
-              ) : selectedGhAsset ? (
-                <span className="muted" style={{ fontSize: '0.85rem' }}>
-                  <code>{selectedGhAsset.name}</code> ({formatBytes(selectedGhAsset.size)})
-                </span>
-              ) : null}
-
-              <button
-                className="btn primary sm"
-                disabled={!selectedGhAsset || ghDownloading || dfuFlashing}
-                onClick={() => void handleLoadGithubAsset()}
-              >
-                {ghDownloading ? 'Downloading…' : 'Load .zip'}
-              </button>
-            </div>
-          )}
-
-          <div className="row">
-            <button
-              className="btn danger sm"
-              disabled={!ant.activeDevice || ant.busy || dfuFlashing || ghDownloading}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    'Reboot the roller into BLE DFU bootloader mode? (ANT+ will disconnect while in DFU mode.)',
-                  )
-                ) {
-                  void ant.enterDfu();
-                }
-              }}
-            >
-              1. Reboot to DFU (ANT+)
-            </button>
-            <button
-              className="btn primary sm"
-              disabled={!dfuPackage || !webBleSupported || dfuFlashing || ghDownloading}
-              onClick={() => void handleFlashDfu()}
-            >
-              {dfuFlashing ? 'Flashing…' : '2. Connect BLE & Flash'}
-            </button>
-          </div>
-
-          {dfuPackage && (
-            <div className="muted">
-              Loaded <strong>{dfuPackage.fileName}</strong> ({dfuPackage.source.toUpperCase()}) ·{' '}
-              Firmware: <code>{dfuPackage.firmware.length.toLocaleString()} bytes</code> · Init
-              packet: <code>{dfuPackage.initPacket.length} bytes</code> · CRC16:{' '}
-              <code>0x{dfuPackage.crc16.toString(16).toUpperCase().padStart(4, '0')}</code>
-            </div>
-          )}
-
-          {dfuProgress && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div className="progress-track">
-                <div className="progress-fill" style={{ width: `${dfuProgress.percent}%` }} />
-              </div>
-              <div className="muted">{dfuProgress.message}</div>
-            </div>
-          )}
-        </section>
-
-        {/* Raw Packet Inspector */}
-        <section className="card span-2">
-          <div className="card-header">
-            <h2>5. Raw ANT+ Packet Log</h2>
-            <div className="row">
-              {ant.recording && (
-                <span className="pill danger">
-                  REC · {ant.recordedPacketCount.toLocaleString()} pkts ·{' '}
-                  {ant.recordingMode === 'stream' ? 'Streaming' : 'Buffered'}
-                </span>
-              )}
-              {!ant.recording ? (
-                <button
-                  className="btn primary sm"
-                  onClick={() => void ant.startRecording(true)}
-                  disabled={!ant.stickConnected}
-                >
-                  ● Record .jsonl
-                </button>
-              ) : (
-                <button className="btn danger sm" onClick={() => void ant.stopRecording()}>
-                  ■ Stop &amp; Save
-                </button>
-              )}
-              <select
-                value={logFilter}
-                onChange={(e) =>
-                  setLogFilter(e.target.value as 'all' | 'tx' | 'irt' | 'pm')
-                }
-              >
-                <option value="all">All packets</option>
-                <option value="irt">IRT &amp; Calibration</option>
-                <option value="pm">Power Meter (Ch 1)</option>
-                <option value="tx">TX only</option>
-              </select>
-              <button className="btn sm" onClick={() => ant.setLogPaused(!ant.logPaused)}>
-                {ant.logPaused ? 'Resume' : 'Pause'}
-              </button>
-              <button className="btn sm" onClick={ant.clearLogs}>
-                Clear
-              </button>
-            </div>
-          </div>
-
-          <div className="log-box">
-            {visibleLogs.length === 0 ? (
-              <div className="muted">No packets logged yet.</div>
-            ) : (
-              visibleLogs.map((entry) => (
-                <div className="log-line" key={entry.id}>
-                  <span className="muted">
-                    {new Date(entry.timestampMs).toISOString().slice(11, 23)}
-                  </span>
-                  <span className={entry.direction === 'TX' ? 'log-tx' : 'log-rx'}>
-                    {entry.direction}
-                  </span>
-                  <span className="muted">
-                    {entry.channel === ANT_CHANNEL_POWER_METER ? 'PM' : 'IRT'}
-                  </span>
-                  <span>p=0x{entry.page.toString(16).toUpperCase().padStart(2, '0')}</span>
-                  <span>[{formatHex(entry.data)}]</span>
-                  {entry.note && <span className="muted">— {entry.note}</span>}
+            <div className="md-grid">
+              {/* 1. Scan & Connect */}
+              <section className="md-card">
+                <div className="md-card-header">
+                  <div className="md-card-title-group">
+                    <span className="md-card-icon">
+                      <SensorsIcon size={22} />
+                    </span>
+                    <h2>Scan &amp; Connect</h2>
+                  </div>
+                  <div className="md-row">
+                    <MdSwitch
+                      checked={showAllDevices}
+                      onChange={setShowAllDevices}
+                      label="All ANT+"
+                    />
+                    {!ant.scanning ? (
+                      <button
+                        type="button"
+                        className="md-btn md-btn-filled sm"
+                        onClick={() => void ant.startScan()}
+                        disabled={!ant.stickConnected || ant.busy}
+                      >
+                        Scan
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="md-btn md-btn-tonal sm"
+                        onClick={() => void ant.stopScan()}
+                      >
+                        Stop Scan
+                      </button>
+                    )}
+                  </div>
                 </div>
-              ))
-            )}
-          </div>
-        </section>
+
+                <div className="md-list">
+                  {listedDevices.length === 0 ? (
+                    <div className="md-muted">
+                      {ant.scanning
+                        ? 'Listening for ANT+ broadcasts…'
+                        : 'Select Scan to discover nearby rollers, or connect manually below.'}
+                    </div>
+                  ) : (
+                    listedDevices.map((d) => {
+                      const isSelectedRoller =
+                        ant.activeDevice?.deviceId === d.deviceId &&
+                        ant.activeDevice?.deviceType === d.deviceType;
+                      const isSelectedPm =
+                        ant.powerMeterDevice?.deviceId === d.deviceId &&
+                        ant.powerMeterDevice?.deviceType === d.deviceType;
+                      const itemToneClass = isSelectedRoller
+                        ? ant.deviceConnectionState === 'connected'
+                          ? 'selected-ok'
+                          : ant.deviceConnectionState === 'searching'
+                            ? 'selected-warn'
+                            : 'selected-danger'
+                        : isSelectedPm
+                          ? ant.powerMeterConnectionState === 'connected'
+                            ? 'selected-pm'
+                            : ant.powerMeterConnectionState === 'searching'
+                              ? 'selected-warn'
+                              : 'selected-danger'
+                          : '';
+                      return (
+                        <div
+                          className={`md-list-item ${itemToneClass}`}
+                          key={`${d.deviceId}-${d.deviceType}`}
+                        >
+                          <div className="md-list-leading">
+                            <span className="md-list-avatar">
+                              {d.deviceType === DeviceType.BIKE_POWER ? (
+                                <BoltIcon size={20} />
+                              ) : (
+                                <SensorsIcon size={20} />
+                              )}
+                            </span>
+                            <div className="md-list-text">
+                              <span className="md-list-headline">
+                                ID {d.deviceId || 'Wildcard'}
+                              </span>
+                              <span className="md-list-supporting">
+                                {DEVICE_TYPE_LABELS[d.deviceType] ??
+                                  `0x${d.deviceType.toString(16)}`}
+                              </span>
+                            </div>
+                          </div>
+
+                          {isSelectedRoller ? (
+                            <div className="md-row">
+                              {ant.deviceConnectionState === 'connected' && (
+                                <span className="md-chip ok">Roller Connected</span>
+                              )}
+                              {ant.deviceConnectionState === 'searching' && (
+                                <span className="md-chip warn">Searching…</span>
+                              )}
+                              {ant.deviceConnectionState === 'lost' && (
+                                <>
+                                  <span className="md-chip danger">No signal</span>
+                                  <button
+                                    type="button"
+                                    className="md-btn md-btn-filled sm"
+                                    onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                                    disabled={ant.busy}
+                                  >
+                                    Reconnect
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                className="md-btn md-btn-outlined sm"
+                                onClick={() => void ant.disconnectDevice()}
+                                disabled={ant.busy}
+                              >
+                                Disconnect
+                              </button>
+                            </div>
+                          ) : isSelectedPm ? (
+                            <div className="md-row">
+                              {ant.powerMeterConnectionState === 'connected' && (
+                                <span className="md-chip tertiary">
+                                  PM Connected
+                                  {ant.powerMeterTelemetry?.instantPowerW !== undefined
+                                    ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                                    : ''}
+                                </span>
+                              )}
+                              {ant.powerMeterConnectionState === 'searching' && (
+                                <span className="md-chip warn">PM Searching…</span>
+                              )}
+                              {ant.powerMeterConnectionState === 'lost' && (
+                                <>
+                                  <span className="md-chip danger">PM No signal</span>
+                                  <button
+                                    type="button"
+                                    className="md-btn md-btn-filled sm"
+                                    onClick={() => void ant.connectPowerMeter(d.deviceId)}
+                                    disabled={ant.busy}
+                                  >
+                                    Reconnect
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                className="md-btn md-btn-outlined sm"
+                                onClick={() => void ant.disconnectPowerMeter()}
+                                disabled={ant.busy}
+                              >
+                                Disconnect
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="md-row">
+                              <button
+                                type="button"
+                                className="md-btn md-btn-filled sm"
+                                onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                                disabled={ant.busy}
+                              >
+                                Connect Roller
+                              </button>
+                              {d.deviceType === DeviceType.BIKE_POWER && (
+                                <button
+                                  type="button"
+                                  className="md-btn md-btn-tonal sm"
+                                  onClick={() => void ant.connectPowerMeter(d.deviceId)}
+                                  disabled={ant.busy}
+                                  title="Pair as external Bike Power meter on ANT+ Channel 1"
+                                >
+                                  Pair as PM
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="md-field-group">
+                  <span className="md-field-label">Direct Connect Roller</span>
+                  <div className="md-field-row">
+                    <input
+                      type="number"
+                      className="md-input"
+                      value={manualId}
+                      onChange={(e) => setManualId(e.target.value)}
+                      placeholder="ID (0=any)"
+                      style={{ width: 112 }}
+                    />
+                    <select
+                      className="md-select"
+                      value={manualType}
+                      onChange={(e) => setManualType(Number(e.target.value))}
+                    >
+                      <option value={DeviceType.BIKE_POWER}>Bike Power (0x0B)</option>
+                      <option value={DeviceType.FEC}>FE-C (0x11)</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={() => void ant.connectDevice(Number(manualId) || 0, manualType)}
+                      disabled={!ant.stickConnected || ant.busy}
+                    >
+                      Connect
+                    </button>
+                  </div>
+                </div>
+
+                <div className="md-field-group">
+                  <span className="md-field-label">External Power Meter (ANT+ Channel 1)</span>
+                  <div className="md-field-row">
+                    <input
+                      type="number"
+                      className="md-input"
+                      value={manualPmId}
+                      onChange={(e) => setManualPmId(e.target.value)}
+                      placeholder="PM ID (0=any)"
+                      style={{ width: 120 }}
+                    />
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
+                      disabled={!ant.stickConnected || ant.busy}
+                      title="Open ANT+ Channel 1 for an external Bike Power meter"
+                    >
+                      Pair PM
+                    </button>
+                    {ant.powerMeterDevice && (
+                      <button
+                        type="button"
+                        className="md-btn md-btn-outlined sm"
+                        onClick={() => void ant.disconnectPowerMeter()}
+                        disabled={ant.busy}
+                      >
+                        Unpair PM
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* 2. Servo & Live Telemetry */}
+              <section className="md-card">
+                <div className="md-card-header">
+                  <div className="md-card-title-group">
+                    <span className="md-card-icon">
+                      <SpeedIcon size={22} />
+                    </span>
+                    <h2>Servo &amp; Live Telemetry</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="md-btn md-btn-tonal sm"
+                    onClick={() => void ant.blinkLed()}
+                    disabled={!ant.activeDevice || ant.busy}
+                  >
+                    Blink LED
+                  </button>
+                </div>
+
+                <div className="md-metrics">
+                  <div className="md-metric hero-card">
+                    <div className="md-metric-label">Servo Pos</div>
+                    <div className="md-metric-value hero">
+                      {ant.extraInfo ? ant.extraInfo.servoPosition : '—'}
+                    </div>
+                  </div>
+                  <div className="md-metric">
+                    <div className="md-metric-label">Temp</div>
+                    <div className="md-metric-value">
+                      {ant.extraInfo ? `${ant.extraInfo.temperature}°C` : '—'}
+                    </div>
+                  </div>
+                  <div className="md-metric">
+                    <div className="md-metric-label">Mode / Target</div>
+                    <div className="md-metric-value" style={{ fontSize: '1.05rem' }}>
+                      {ant.extraInfo
+                        ? `${RESISTANCE_MODE_LABELS[ant.extraInfo.resistanceMode] ?? ant.extraInfo.resistanceMode} (${ant.extraInfo.target})`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div className="md-metric">
+                    <div className="md-metric-label">Power</div>
+                    <div className="md-metric-value tone-primary">
+                      {ant.telemetry.instantPowerW !== undefined
+                        ? `${ant.telemetry.instantPowerW}W`
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="md-field-group">
+                  <span className="md-field-label">Trainer Mode</span>
+                  <div className="md-segmented" role="group" aria-label="Trainer control mode">
+                    {(
+                      [
+                        ['servo', 'Direct Servo'],
+                        ['erg', 'ERG (W)'],
+                        ['resistance', 'Basic (%)'],
+                        ['grade', 'Grade (%)'],
+                      ] as const
+                    ).map(([mode, label]) => {
+                      const selected = trainerMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={`md-segmented-btn ${selected ? 'selected' : ''}`}
+                          onClick={() => setTrainerMode(mode)}
+                          disabled={mode !== 'servo' && !isFec}
+                          title={
+                            mode !== 'servo' && !isFec
+                              ? 'Requires FE-C (0x11) connection'
+                              : undefined
+                          }
+                        >
+                          {selected && <CheckIcon size={16} />}
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {trainerMode === 'servo' && (
+                    <>
+                      <input
+                        type="range"
+                        className="md-slider"
+                        min={SERVO_LIMITS.MAX_RESISTANCE}
+                        max={SERVO_LIMITS.PARKED_OFF}
+                        step={10}
+                        value={Math.min(
+                          SERVO_LIMITS.PARKED_OFF,
+                          Math.max(SERVO_LIMITS.MAX_RESISTANCE, servoInput),
+                        )}
+                        onChange={(e) => setServoInput(Number(e.target.value))}
+                        aria-label="Servo target position"
+                      />
+                      <div className="md-row">
+                        <input
+                          type="number"
+                          className="md-input"
+                          min={0}
+                          max={65535}
+                          value={servoInput}
+                          onChange={(e) => setServoInput(Number(e.target.value))}
+                          style={{ width: 108 }}
+                        />
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled"
+                          onClick={() => void ant.moveServo(servoInput)}
+                          disabled={!ant.activeDevice || ant.busy}
+                        >
+                          Move Servo
+                        </button>
+                        <button
+                          type="button"
+                          className="md-btn md-btn-tonal sm"
+                          onClick={() => {
+                            setServoInput(SERVO_LIMITS.MAX_RESISTANCE);
+                            void ant.moveServo(SERVO_LIMITS.MAX_RESISTANCE);
+                          }}
+                          disabled={!ant.activeDevice || ant.busy}
+                        >
+                          800 (Max)
+                        </button>
+                        <button
+                          type="button"
+                          className="md-btn md-btn-tonal sm"
+                          onClick={() => {
+                            setServoInput(SERVO_LIMITS.MIN_RESISTANCE);
+                            void ant.moveServo(SERVO_LIMITS.MIN_RESISTANCE);
+                          }}
+                          disabled={!ant.activeDevice || ant.busy}
+                        >
+                          1600 (Min)
+                        </button>
+                        <button
+                          type="button"
+                          className="md-btn md-btn-outlined sm"
+                          onClick={() => {
+                            setServoInput(SERVO_LIMITS.PARKED_OFF);
+                            void ant.moveServo(SERVO_LIMITS.PARKED_OFF);
+                          }}
+                          disabled={!ant.activeDevice || ant.busy}
+                        >
+                          2000 (Park)
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {trainerMode === 'erg' && (
+                    <div className="md-field-row">
+                      <input
+                        type="number"
+                        className="md-input md-input-flex"
+                        min={0}
+                        max={2000}
+                        step={5}
+                        value={powerInput}
+                        onChange={(e) => setPowerInput(e.target.value)}
+                        placeholder="Watts"
+                      />
+                      <button
+                        type="button"
+                        className="md-btn md-btn-filled"
+                        onClick={() => void ant.setTargetPower(Number(powerInput))}
+                        disabled={!ant.activeDevice || ant.busy}
+                      >
+                        Set ERG ({powerInput} W)
+                      </button>
+                    </div>
+                  )}
+
+                  {trainerMode === 'resistance' && (
+                    <div className="md-field-row">
+                      <input
+                        type="number"
+                        className="md-input md-input-flex"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={resInput}
+                        onChange={(e) => setResInput(e.target.value)}
+                        placeholder="0..100%"
+                      />
+                      <button
+                        type="button"
+                        className="md-btn md-btn-filled"
+                        onClick={() => void ant.setBasicResistance(Number(resInput))}
+                        disabled={!ant.activeDevice || ant.busy}
+                      >
+                        Set Resistance ({resInput}%)
+                      </button>
+                    </div>
+                  )}
+
+                  {trainerMode === 'grade' && (
+                    <div className="md-field-row">
+                      <input
+                        type="number"
+                        className="md-input md-input-flex"
+                        min={-20}
+                        max={25}
+                        step={0.5}
+                        value={gradeInput}
+                        onChange={(e) => setGradeInput(e.target.value)}
+                        placeholder="Grade %"
+                      />
+                      <button
+                        type="button"
+                        className="md-btn md-btn-filled"
+                        onClick={() => void ant.setTrackResistance(Number(gradeInput))}
+                        disabled={!ant.activeDevice || ant.busy}
+                      >
+                        Set Grade ({gradeInput}%)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* 3. Firmware & Calibration Read/Write */}
+              <section className="md-card md-span-2">
+                <div className="md-card-header">
+                  <div className="md-card-title-group">
+                    <span className="md-card-icon">
+                      <MemoryIcon size={22} />
+                    </span>
+                    <h2>Firmware &amp; Calibration (Read / Write)</h2>
+                  </div>
+                  <div className="md-row">
+                    <MdSwitch
+                      checked={persistSettings}
+                      onChange={setPersistSettings}
+                      label="Persist to Flash"
+                    />
+                    <button
+                      type="button"
+                      className="md-btn md-btn-filled sm"
+                      onClick={() => void ant.readAllCalibration()}
+                      disabled={!ant.activeDevice || ant.busy}
+                    >
+                      Read All from Device
+                    </button>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={handleBackupSettings}
+                      disabled={!hasSettingsToBackup || ant.busy}
+                      title="Download current device settings as JSON"
+                    >
+                      Backup JSON
+                    </button>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-outlined sm"
+                      onClick={() => restoreInputRef.current?.click()}
+                      disabled={!ant.activeDevice || ant.busy}
+                      title="Load and write settings from a JSON backup file"
+                    >
+                      Restore JSON
+                    </button>
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      style={{ display: 'none' }}
+                      onChange={(e) => void handleRestoreFile(e.target.files?.[0] ?? null)}
+                    />
+                  </div>
+                </div>
+
+                <div className="md-metrics">
+                  <div className="md-metric">
+                    <div className="md-metric-label">Firmware</div>
+                    <div className="md-metric-value">{ant.productInfo?.swRevision ?? '—'}</div>
+                  </div>
+                  <div className="md-metric">
+                    <div className="md-metric-label">Serial</div>
+                    <div className="md-metric-value">
+                      {ant.productInfo ? ant.productInfo.serialNumber : '—'}
+                    </div>
+                  </div>
+                  <div className="md-metric">
+                    <div className="md-metric-label">HW / Model</div>
+                    <div className="md-metric-value">
+                      {ant.manufacturerInfo
+                        ? `${ant.manufacturerInfo.hwRevision} / ${ant.manufacturerInfo.modelNumber}`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div className="md-metric">
+                    <div className="md-metric-label">Battery</div>
+                    <div className="md-metric-value">
+                      {ant.batteryStatus
+                        ? `${ant.batteryStatus.voltage.toFixed(2)}V (${ant.batteryStatus.statusLabel})`
+                        : '—'}
+                    </div>
+                  </div>
+                  {!isFec && (
+                    <div className="md-metric">
+                      <div className="md-metric-label">Last Error</div>
+                      <div className="md-metric-value">
+                        {ant.legacyCal.lastError !== undefined ? ant.legacyCal.lastError : '—'}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {!isFec ? (
+                  <>
+                    <div className="md-form-grid">
+                      <fieldset
+                        className="md-field-group"
+                        disabled={
+                          !ant.activeDevice || ant.busy || ant.legacyCal.crrSlope === undefined
+                        }
+                      >
+                        <label className="md-field-label">
+                          Crr Calibration (Subpage 16 — Slope / Intercept)
+                        </label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            placeholder="Slope"
+                            value={crrSlope}
+                            onChange={(e) => setCrrSlope(e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            placeholder="Intercept"
+                            value={crrIntercept}
+                            onChange={(e) => setCrrIntercept(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() =>
+                              void ant.writeLegacyCrr(Number(crrSlope), Number(crrIntercept))
+                            }
+                            disabled={!crrSlope || !crrIntercept}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <fieldset
+                        className="md-field-group"
+                        disabled={
+                          !ant.activeDevice ||
+                          ant.busy ||
+                          ant.legacyCal.totalWeightKg === undefined
+                        }
+                      >
+                        <label className="md-field-label">Total Weight kg (Subpage 18)</label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            step="0.01"
+                            placeholder="e.g. 85.00"
+                            value={weightKg}
+                            onChange={(e) => setWeightKg(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.writeLegacyWeight(Number(weightKg))}
+                            disabled={!weightKg}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <fieldset
+                        className="md-field-group"
+                        disabled={
+                          !ant.activeDevice || ant.busy || ant.legacyCal.wheelSizeMm === undefined
+                        }
+                      >
+                        <label className="md-field-label">Wheel Size mm (Subpage 19)</label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            placeholder="e.g. 2096"
+                            value={wheelMm}
+                            onChange={(e) => setWheelMm(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.writeLegacyWheelSize(Number(wheelMm))}
+                            disabled={!wheelMm}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <fieldset
+                        className="md-field-group"
+                        disabled={
+                          !ant.activeDevice || ant.busy || ant.legacyCal.servoOffset === undefined
+                        }
+                      >
+                        <label className="md-field-label">
+                          Servo Offset (Subpage 23 — signed int16)
+                        </label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            placeholder="e.g. 0"
+                            value={servoOffset}
+                            onChange={(e) => setServoOffset(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.writeLegacyServoOffset(Number(servoOffset))}
+                            disabled={!servoOffset}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <fieldset
+                        className="md-field-group"
+                        disabled={!ant.activeDevice || ant.busy || ant.legacyCal.drag === undefined}
+                      >
+                        <label className="md-field-label">
+                          Drag Coeff (Subpage 30 — float32)
+                        </label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            step="0.0001"
+                            placeholder="e.g. 0.001"
+                            value={dragVal}
+                            onChange={(e) => setDragVal(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.writeLegacyDrag(Number(dragVal))}
+                            disabled={!dragVal}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <fieldset
+                        className="md-field-group"
+                        disabled={!ant.activeDevice || ant.busy || ant.legacyCal.rr === undefined}
+                      >
+                        <label className="md-field-label">
+                          Rolling Resistance RR (Subpage 31 — float32)
+                        </label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            step="0.0001"
+                            placeholder="e.g. 0.004"
+                            value={rrVal}
+                            onChange={(e) => setRrVal(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.writeLegacyRr(Number(rrVal))}
+                            disabled={!rrVal}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <fieldset
+                        className="md-field-group"
+                        disabled={
+                          !ant.activeDevice || ant.busy || ant.legacyCal.gapOffset === undefined
+                        }
+                      >
+                        <label className="md-field-label">Magnet Gap Offset (Subpage 32)</label>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input md-input-flex"
+                            step="0.01"
+                            placeholder="e.g. 0.00"
+                            value={gapOffset}
+                            onChange={(e) => setGapOffset(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.writeLegacyGapOffset(Number(gapOffset))}
+                            disabled={!gapOffset}
+                          >
+                            Write
+                          </button>
+                        </div>
+                      </fieldset>
+                    </div>
+
+                    <fieldset
+                      className="md-field-group"
+                      disabled={
+                        !ant.activeDevice || ant.busy || ant.legacyCal.settingsFlags === undefined
+                      }
+                    >
+                      <label className="md-field-label">
+                        Settings Flags (Subpage 17 — 0x{settingsFlags.toString(16).toUpperCase()})
+                      </label>
+                      <div className="md-choice-grid">
+                        {SETTINGS_OPTIONS.map((opt) => (
+                          <label className="md-choice-item" key={opt.bit}>
+                            <input
+                              type="checkbox"
+                              checked={(settingsFlags & opt.bit) !== 0}
+                              onChange={() => toggleSettingBit(opt.bit)}
+                            />
+                            {opt.label}
+                          </label>
+                        ))}
+                      </div>
+                      <div className="md-row">
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled sm"
+                          onClick={() =>
+                            void ant.writeLegacySettings(settingsFlags, persistSettings)
+                          }
+                        >
+                          Write Settings
+                        </button>
+                      </div>
+                    </fieldset>
+                  </>
+                ) : (
+                  <div className="md-form-grid">
+                    <fieldset
+                      className="md-field-group"
+                      disabled={!ant.activeDevice || ant.busy || ant.fecSettings === null}
+                    >
+                      <label className="md-field-label">
+                        FE-C IRT Settings (Page 0xF2)
+                        {ant.fecSettings === null ? ' — Select Read All' : ''}
+                      </label>
+                      <div className="md-row" style={{ alignItems: 'flex-end' }}>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Drag</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            step="0.0001"
+                            placeholder="Drag"
+                            value={dragVal}
+                            onChange={(e) => setDragVal(e.target.value)}
+                            style={{ width: 108 }}
+                          />
+                        </div>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">RR</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            step="0.0001"
+                            placeholder="RR"
+                            value={rrVal}
+                            onChange={(e) => setRrVal(e.target.value)}
+                            style={{ width: 108 }}
+                          />
+                        </div>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Servo Offset</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            placeholder="Offset"
+                            value={servoOffset}
+                            onChange={(e) => setServoOffset(e.target.value)}
+                            style={{ width: 112 }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled sm"
+                          onClick={() =>
+                            void ant.writeFecSettings({
+                              drag: dragVal ? Number(dragVal) : undefined,
+                              rr: rrVal ? Number(rrVal) : undefined,
+                              servoOffset: servoOffset ? Number(servoOffset) : undefined,
+                              settingsFlags,
+                              persist: persistSettings,
+                            })
+                          }
+                        >
+                          Write 0xF2
+                        </button>
+                      </div>
+                    </fieldset>
+
+                    <fieldset
+                      className="md-field-group"
+                      disabled={!ant.activeDevice || ant.busy || ant.fecUserConfig === null}
+                    >
+                      <label className="md-field-label">
+                        FE-C User Config (Page 0x37)
+                        {ant.fecUserConfig === null ? ' — Select Read All' : ''}
+                      </label>
+                      <div className="md-row" style={{ alignItems: 'flex-end' }}>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Rider (kg)</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            step="0.1"
+                            placeholder="Rider kg"
+                            value={weightKg}
+                            onChange={(e) => setWeightKg(e.target.value)}
+                            style={{ width: 112 }}
+                          />
+                        </div>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Bike (kg)</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            step="0.1"
+                            placeholder="Bike kg"
+                            value={fecBikeWeight}
+                            onChange={(e) => setFecBikeWeight(e.target.value)}
+                            style={{ width: 112 }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled sm"
+                          onClick={() =>
+                            void ant.writeFecUserConfig({
+                              userWeightKg: weightKg ? Number(weightKg) : undefined,
+                              bikeWeightKg: fecBikeWeight ? Number(fecBikeWeight) : undefined,
+                            })
+                          }
+                        >
+                          Write 0x37
+                        </button>
+                      </div>
+                    </fieldset>
+
+                    <fieldset
+                      className="md-field-group"
+                      style={{ gridColumn: '1 / -1' }}
+                      disabled={!ant.activeDevice || ant.busy || ant.fecPowerAdjust === null}
+                    >
+                      <label className="md-field-label">
+                        FE-C Power Meter Pairing &amp; Adjust (Page 0xF3) —{' '}
+                        {ant.fecPowerAdjust === null
+                          ? 'Select Read All'
+                          : ant.extraInfo?.powerMeterConnected
+                            ? 'PM Connected'
+                            : 'PM Not Connected'}
+                      </label>
+                      <div className="md-row">
+                        <label className="md-choice-item">
+                          <input
+                            type="radio"
+                            name="pmMode"
+                            checked={pmMode === 'auto'}
+                            onChange={() => setPmMode('auto')}
+                          />
+                          Auto-connect any (ID 0)
+                        </label>
+                        <label className="md-choice-item">
+                          <input
+                            type="radio"
+                            name="pmMode"
+                            checked={pmMode === 'specific'}
+                            onChange={() => setPmMode('specific')}
+                          />
+                          Specific ID
+                        </label>
+                        <input
+                          type="number"
+                          className="md-input"
+                          min={1}
+                          max={65534}
+                          disabled={pmMode !== 'specific'}
+                          value={pmIdInput}
+                          onChange={(e) => setPmIdInput(e.target.value)}
+                          placeholder="PM ANT+ ID"
+                          style={{ width: 120 }}
+                        />
+                        <label className="md-choice-item">
+                          <input
+                            type="radio"
+                            name="pmMode"
+                            checked={pmMode === 'disabled'}
+                            onChange={() => setPmMode('disabled')}
+                          />
+                          Disabled (65535)
+                        </label>
+                      </div>
+                      <div className="md-row" style={{ alignItems: 'flex-end' }}>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Adjust (s)</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            min={0}
+                            max={254}
+                            value={pmAdjustSec}
+                            onChange={(e) => setPmAdjustSec(e.target.value)}
+                            style={{ width: 92 }}
+                          />
+                        </div>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Average (s)</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            min={0}
+                            max={126}
+                            value={pmAverageSec}
+                            onChange={(e) => setPmAverageSec(e.target.value)}
+                            style={{ width: 92 }}
+                          />
+                        </div>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Smoothing</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            min={0}
+                            max={255}
+                            value={pmSmoothing}
+                            onChange={(e) => setPmSmoothing(e.target.value)}
+                            style={{ width: 92 }}
+                          />
+                        </div>
+                        <div className="md-stack" style={{ gap: 4 }}>
+                          <span className="md-field-label">Min Spd (0.1 m/s)</span>
+                          <input
+                            type="number"
+                            className="md-input"
+                            min={0}
+                            max={255}
+                            value={pmMinSpeed}
+                            onChange={(e) => setPmMinSpeed(e.target.value)}
+                            style={{ width: 112 }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled sm"
+                          onClick={() => {
+                            const resolvedId =
+                              pmMode === 'auto'
+                                ? 0
+                                : pmMode === 'disabled'
+                                  ? 0xffff
+                                  : Number(pmIdInput) || 0;
+                            void ant.writeFecPowerAdjust({
+                              powerMeterId: resolvedId,
+                              adjustSeconds: Number(pmAdjustSec) || 0,
+                              averageSeconds: Number(pmAverageSec) || 0,
+                              servoSmoothingSteps: Number(pmSmoothing) || 0,
+                              minAdjustSpeedMps: Number(pmMinSpeed) || 0,
+                              persist: persistSettings,
+                            });
+                          }}
+                        >
+                          Write 0xF3
+                        </button>
+                      </div>
+                    </fieldset>
+                  </div>
+                )}
+              </section>
+
+              {/* 4. Firmware Update (BLE DFU — Bootloader v1.3+) */}
+              <section className="md-card md-span-2">
+                <div className="md-card-header">
+                  <div className="md-card-title-group">
+                    <span className="md-card-icon">
+                      <BluetoothIcon size={22} />
+                    </span>
+                    <h2>Firmware Update (BLE DFU · Bootloader v1.3+)</h2>
+                  </div>
+                  <span className={`md-chip ${webBleSupported ? 'ok' : 'warn'}`}>
+                    <BluetoothIcon size={16} />
+                    {webBleSupported ? 'Web Bluetooth Ready' : 'Web Bluetooth Unavailable'}
+                  </span>
+                </div>
+
+                {!webBleSupported && (
+                  <div className="md-banner error">
+                    <span className="md-banner-icon">
+                      <WarningIcon size={18} />
+                    </span>
+                    <span>
+                      Web Bluetooth is disabled in this browser. On Linux Chromium, enable{' '}
+                      <code>chrome://flags/#enable-web-bluetooth</code> and restart (on Android
+                      Chrome it works out of the box).
+                    </span>
+                  </div>
+                )}
+
+                {dfuError && (
+                  <div className="md-banner error">
+                    <span className="md-banner-icon">
+                      <WarningIcon size={18} />
+                    </span>
+                    <div>
+                      <div>{dfuError}</div>
+                      {dfuFallbackUrl && (
+                        <div style={{ marginTop: 6 }}>
+                          <a
+                            href={dfuFallbackUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ fontWeight: 600 }}
+                          >
+                            Download .zip directly from GitHub
+                          </a>{' '}
+                          and then switch to <strong>Local File</strong> to load it.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {ghWarning && dfuSource === 'github' && (
+                  <div className="md-banner warn">
+                    <span className="md-banner-icon">
+                      <WarningIcon size={18} />
+                    </span>
+                    <span>{ghWarning}</span>
+                  </div>
+                )}
+
+                <div className="md-row">
+                  <div className="md-segmented" role="group" aria-label="DFU firmware source">
+                    <button
+                      type="button"
+                      className={`md-segmented-btn ${dfuSource === 'local' ? 'selected' : ''}`}
+                      disabled={dfuFlashing || ghDownloading}
+                      onClick={() => {
+                        setDfuSource('local');
+                        setDfuError(null);
+                        setDfuFallbackUrl(null);
+                      }}
+                    >
+                      {dfuSource === 'local' && <CheckIcon size={16} />}
+                      Local File
+                    </button>
+                    <button
+                      type="button"
+                      className={`md-segmented-btn ${dfuSource === 'github' ? 'selected' : ''}`}
+                      disabled={dfuFlashing || ghDownloading}
+                      onClick={() => setDfuSource('github')}
+                    >
+                      {dfuSource === 'github' && <CheckIcon size={16} />}
+                      GitHub Releases ({IRT_GITHUB_SLUG})
+                    </button>
+                  </div>
+
+                  {dfuSource === 'github' && (
+                    <>
+                      <button
+                        type="button"
+                        className="md-btn md-btn-tonal sm"
+                        disabled={ghLoadingList || ghDownloading || dfuFlashing}
+                        onClick={() => void loadGithubReleases()}
+                      >
+                        {ghLoadingList ? 'Checking…' : 'Refresh'}
+                      </button>
+                      <a
+                        href={IRT_RELEASES_PAGE_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="md-btn md-btn-text sm"
+                      >
+                        View releases ↗
+                      </a>
+                    </>
+                  )}
+                </div>
+
+                {dfuSource === 'local' ? (
+                  <div className="md-row">
+                    <input
+                      type="file"
+                      className="md-file-input"
+                      accept=".zip,.bin"
+                      disabled={dfuFlashing}
+                      onChange={(e) => void handleDfuFileChange(e.target.files?.[0] ?? null)}
+                    />
+                  </div>
+                ) : ghLoadingList && ghReleases.length === 0 ? (
+                  <div className="md-muted">
+                    Fetching releases from github.com/{IRT_GITHUB_SLUG}…
+                  </div>
+                ) : ghReleases.length === 0 ? (
+                  <div className="md-muted">
+                    No published releases with <code>.zip</code> DFU binaries found in{' '}
+                    <a href={IRT_RELEASES_PAGE_URL} target="_blank" rel="noreferrer">
+                      github.com/{IRT_GITHUB_SLUG}/releases
+                    </a>
+                    .
+                  </div>
+                ) : (
+                  <div className="md-row">
+                    <select
+                      className="md-select"
+                      value={selectedGhRelease?.tagName ?? ''}
+                      disabled={ghDownloading || dfuFlashing}
+                      onChange={(e) => {
+                        const nextTag = e.target.value;
+                        setSelectedReleaseTag(nextTag);
+                        const nextRel = ghReleases.find((r) => r.tagName === nextTag);
+                        setSelectedAssetName(nextRel?.assets[0]?.name ?? '');
+                      }}
+                    >
+                      {ghReleases.map((rel) => {
+                        const dateTag = rel.publishedAt ? ` · ${rel.publishedAt.slice(0, 10)}` : '';
+                        const preTag = rel.prerelease ? ' (pre-release)' : '';
+                        const label =
+                          rel.name && rel.name !== rel.tagName
+                            ? `${rel.tagName} — ${rel.name}${dateTag}${preTag}`
+                            : `${rel.tagName}${dateTag}${preTag}`;
+                        return (
+                          <option key={rel.tagName} value={rel.tagName}>
+                            {label}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {selectedGhRelease && selectedGhRelease.assets.length > 1 ? (
+                      <select
+                        className="md-select"
+                        value={selectedGhAsset?.name ?? ''}
+                        disabled={ghDownloading || dfuFlashing}
+                        onChange={(e) => setSelectedAssetName(e.target.value)}
+                      >
+                        {selectedGhRelease.assets.map((asset) => (
+                          <option key={asset.name} value={asset.name}>
+                            {asset.name} ({formatBytes(asset.size)})
+                          </option>
+                        ))}
+                      </select>
+                    ) : selectedGhAsset ? (
+                      <span className="md-muted">
+                        <code>{selectedGhAsset.name}</code> ({formatBytes(selectedGhAsset.size)})
+                      </span>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      disabled={!selectedGhAsset || ghDownloading || dfuFlashing}
+                      onClick={() => void handleLoadGithubAsset()}
+                    >
+                      {ghDownloading ? 'Downloading…' : 'Load .zip'}
+                    </button>
+                  </div>
+                )}
+
+                <div className="md-row">
+                  <button
+                    type="button"
+                    className="md-btn md-btn-danger"
+                    disabled={!ant.activeDevice || ant.busy || dfuFlashing || ghDownloading}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Reboot the roller into BLE DFU bootloader mode? (ANT+ will disconnect while in DFU mode.)',
+                        )
+                      ) {
+                        void ant.enterDfu();
+                      }
+                    }}
+                  >
+                    1. Reboot to DFU (ANT+)
+                  </button>
+                  <button
+                    type="button"
+                    className="md-btn md-btn-filled"
+                    disabled={!dfuPackage || !webBleSupported || dfuFlashing || ghDownloading}
+                    onClick={() => void handleFlashDfu()}
+                  >
+                    <BluetoothIcon size={18} />
+                    {dfuFlashing ? 'Flashing…' : '2. Connect BLE & Flash'}
+                  </button>
+                </div>
+
+                {dfuPackage && (
+                  <div className="md-muted">
+                    Loaded <strong>{dfuPackage.fileName}</strong> ({dfuPackage.source.toUpperCase()}
+                    ) · Firmware: <code>{dfuPackage.firmware.length.toLocaleString()} bytes</code> ·
+                    Init packet: <code>{dfuPackage.initPacket.length} bytes</code> · CRC16:{' '}
+                    <code>0x{dfuPackage.crc16.toString(16).toUpperCase().padStart(4, '0')}</code>
+                  </div>
+                )}
+
+                {dfuProgress && (
+                  <div className="md-stack" style={{ gap: 8 }}>
+                    <div
+                      className="md-progress-track"
+                      role="progressbar"
+                      aria-valuenow={dfuProgress.percent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="md-progress-fill"
+                        style={{ width: `${dfuProgress.percent}%` }}
+                      />
+                    </div>
+                    <div className="md-muted">{dfuProgress.message}</div>
+                  </div>
+                )}
+              </section>
+
+              {/* 5. Raw ANT+ Packet Log */}
+              <section className="md-card md-span-2">
+                <div className="md-card-header">
+                  <div className="md-card-title-group">
+                    <span className="md-card-icon">
+                      <TerminalIcon size={22} />
+                    </span>
+                    <h2>Raw ANT+ Packet Log</h2>
+                    {ant.recording && (
+                      <span className="md-chip danger">
+                        REC · {ant.recordedPacketCount.toLocaleString()} pkts ·{' '}
+                        {ant.recordingMode === 'stream' ? 'Streaming' : 'Buffered'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="md-row">
+                    {!ant.recording ? (
+                      <button
+                        type="button"
+                        className="md-btn md-btn-filled sm"
+                        onClick={() => void ant.startRecording(true)}
+                        disabled={!ant.stickConnected}
+                      >
+                        <RecordDotIcon size={14} />
+                        Record .jsonl
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="md-btn md-btn-danger sm"
+                        onClick={() => void ant.stopRecording()}
+                      >
+                        <StopIcon size={14} />
+                        Stop &amp; Save
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={() => ant.setLogPaused(!ant.logPaused)}
+                    >
+                      {ant.logPaused ? 'Resume' : 'Pause'}
+                    </button>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-text sm"
+                      onClick={ant.clearLogs}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {/* M3 Filter Chips for Packet Log */}
+                <div className="md-row" role="group" aria-label="Filter packet log">
+                  {(
+                    [
+                      ['all', 'All packets'],
+                      ['irt', 'IRT & Calibration'],
+                      ['pm', 'Power Meter (Ch 1)'],
+                      ['tx', 'TX only'],
+                    ] as const
+                  ).map(([value, label]) => {
+                    const selected = logFilter === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        className={`md-filter-chip ${selected ? 'selected' : ''}`}
+                        aria-pressed={selected}
+                        onClick={() => setLogFilter(value)}
+                      >
+                        {selected && <CheckIcon size={16} />}
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="md-log-box">
+                  {visibleLogs.length === 0 ? (
+                    <div className="md-muted">No packets logged yet.</div>
+                  ) : (
+                    visibleLogs.map((entry) => (
+                      <div className="md-log-line" key={entry.id}>
+                        <span className="md-muted">
+                          {new Date(entry.timestampMs).toISOString().slice(11, 23)}
+                        </span>
+                        <span className={entry.direction === 'TX' ? 'md-log-tx' : 'md-log-rx'}>
+                          {entry.direction}
+                        </span>
+                        <span className="md-muted">
+                          {entry.channel === ANT_CHANNEL_POWER_METER ? 'PM' : 'IRT'}
+                        </span>
+                        <span>p=0x{entry.page.toString(16).toUpperCase().padStart(2, '0')}</span>
+                        <span>[{formatHex(entry.data)}]</span>
+                        {entry.note && <span className="md-muted">— {entry.note}</span>}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+        </main>
       </div>
-      )}
+
+      {/* Bottom Navigation Bar (Mobile / Compact < 600px) */}
+      <nav className="md-nav-bar" role="tablist" aria-label="Mobile navigation">
+        {NAV_ITEMS.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`md-nav-bar-item ${active ? 'active' : ''}`}
+              onClick={() => setActiveTab(item.id)}
+            >
+              <span className="md-nav-bar-pill">{renderNavIcon(item.id)}</span>
+              <span>{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }
