@@ -317,6 +317,33 @@ a:hover {
   }
 }
 
+.md-rail-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.md-rail-version {
+  display: none;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (min-width: 1200px) {
+  .md-rail-footer-bar {
+    justify-content: space-between;
+    padding: 0 4px;
+  }
+  .md-rail-version {
+    display: inline;
+  }
+}
+
 .md-rail-status-card {
   display: none;
 }
@@ -900,6 +927,30 @@ a:hover {
 .md-banner.info {
   background: var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface-variant);
+}
+
+.md-banner.update {
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.md-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.md-app-footer {
+  margin-top: 24px;
+  padding: 8px 4px 16px;
+  text-align: center;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.75;
 }
 
 /* ==========================================================================

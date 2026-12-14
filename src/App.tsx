@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useRegisterSW } from 'virtual:pwa-register/react';
 import { formatHex } from './ant/framer';
 import {
   AntPage,
@@ -126,6 +127,11 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('bench');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const wakeLock = useWakeLock(activeTab === 'ride' || activeTab === 'calibration');
+  const {
+    needRefresh: [pwaNeedRefresh, setPwaNeedRefresh],
+    updateServiceWorker,
+  } = useRegisterSW();
+  const appVersionLabel = `v${__APP_VERSION__} · ${__GIT_SHA__}`;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -575,15 +581,20 @@ export function App() {
             )}
           </div>
 
-          <button
-            type="button"
-            className="md-icon-btn"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-          >
-            {theme === 'dark' ? <SunIcon size={20} /> : <MoonIcon size={20} />}
-          </button>
+          <div className="md-rail-footer-bar">
+            <span className="md-rail-version" title={`Inside Ride ANT+ Bench ${appVersionLabel}`}>
+              {appVersionLabel}
+            </span>
+            <button
+              type="button"
+              className="md-icon-btn"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            >
+              {theme === 'dark' ? <SunIcon size={20} /> : <MoonIcon size={20} />}
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -699,6 +710,31 @@ export function App() {
                 <WarningIcon size={20} />
               </span>
               <span>{ant.error}</span>
+            </div>
+          )}
+
+          {pwaNeedRefresh && (
+            <div className="md-banner update" role="status" aria-live="polite">
+              <span className="md-banner-icon">
+                <InfoIcon size={18} />
+              </span>
+              <span>A new version of Inside Ride ANT+ Bench is ready.</span>
+              <div className="md-banner-actions">
+                <button
+                  type="button"
+                  className="md-btn md-btn-filled sm"
+                  onClick={() => void updateServiceWorker(true)}
+                >
+                  Reload to update
+                </button>
+                <button
+                  type="button"
+                  className="md-btn md-btn-text sm"
+                  onClick={() => setPwaNeedRefresh(false)}
+                >
+                  Later
+                </button>
+              </div>
             </div>
           )}
 
@@ -2183,6 +2219,10 @@ export function App() {
               </section>
             </div>
           )}
+
+          <footer className="md-app-footer">
+            Inside Ride ANT+ Bench · {appVersionLabel}
+          </footer>
         </main>
       </div>
 
