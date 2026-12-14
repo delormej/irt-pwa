@@ -114,7 +114,7 @@ function buildCoastdownProtocol(): CalibrationProtocol {
 function buildSpeedSweepProtocol(config?: CalibrationProtocolConfig): CalibrationProtocol {
   const includeLowResCheck = config?.includeLowResCheck ?? false;
   const servoPositions = includeLowResCheck ? [1450, 1300, 1100, 900] : [1300, 1100, 900];
-  const speedsMph = [6, 10, 15, 20, 25, 30];
+  const speedsMph = [10, 15, 20, 25, 30];
   const steps: CalibrationStep[] = [];
 
   for (const servo of servoPositions) {
@@ -136,8 +136,8 @@ function buildSpeedSweepProtocol(config?: CalibrationProtocolConfig): Calibratio
     id: 'speed_sweep',
     name: 'Speed Sweep (Eddy Curve & LUT)',
     shortName: 'Speed Sweep',
-    estimatedMinutes: includeLowResCheck ? 10 : 8,
-    description: `20 s steady holds at 6, 10, 15, 20, 25, and 30 mph across servo ${servoPositions.join(', ')}.`,
+    estimatedMinutes: includeLowResCheck ? 9 : 7,
+    description: `20 s steady holds at 10, 15, 20, 25, and 30 mph across servo ${servoPositions.join(', ')}.`,
     purpose:
       'Measures peak eddy speed v_pk, high-speed rollover exponent α, and 1D magnet engagement LUT A(x).',
     steps,

@@ -74,15 +74,15 @@ describe('Calibration protocols', () => {
 
   it('defines speed_sweep across 1300/1100/900 and optional 1450', () => {
     const defaultSweep = buildProtocol('speed_sweep');
-    expect(defaultSweep.steps).toHaveLength(18); // 3 servo * 6 speeds
+    expect(defaultSweep.steps).toHaveLength(15); // 3 servo * 5 speeds
     expect(defaultSweep.steps[0].targetServo).toBe(1300);
-    expect(defaultSweep.steps[0].targetSpeedMph).toBe(6);
+    expect(defaultSweep.steps[0].targetSpeedMph).toBe(10);
     expect(defaultSweep.steps[0].durationSec).toBe(20);
-    expect(defaultSweep.steps[17].targetServo).toBe(900);
-    expect(defaultSweep.steps[17].targetSpeedMph).toBe(30);
+    expect(defaultSweep.steps[14].targetServo).toBe(900);
+    expect(defaultSweep.steps[14].targetSpeedMph).toBe(30);
 
     const withLowRes = buildProtocol('speed_sweep', { includeLowResCheck: true });
-    expect(withLowRes.steps).toHaveLength(24); // 4 servo * 6 speeds
+    expect(withLowRes.steps).toHaveLength(20); // 4 servo * 5 speeds
     expect(withLowRes.steps[0].targetServo).toBe(1450);
   });
 
