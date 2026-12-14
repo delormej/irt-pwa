@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AntEventCode } from '../ant/framer';
+import {
+  AntSessionRecorder,
+  PacketRecordContext,
+  RecordingMode,
+  SessionMetadata,
+  isFileSystemSaveSupported,
+  triggerJsonlDownload,
+} from '../ant/antRecorder';
 import {
   AntPage,
   BatteryStatus,
+  BikePowerTelemetry,
   ChannelPeriod,
   DeviceType,
   FecIrtSettings,
@@ -15,6 +25,7 @@ import {
   TrainerTelemetry,
   accumulateRollover8,
   decodeBatteryStatus,
+  decodeBikePowerData,
   decodeFecIrtSettings,
   decodeFecPowerAdjust,
   decodeFecUserConfig,
@@ -45,6 +56,8 @@ import {
 } from '../ant/irtProtocol';
 import { IrtSettingsBackup } from '../ant/settingsBackup';
 import {
+  ANT_CHANNEL_POWER_METER,
+  ANT_CHANNEL_TRAINER,
   DiscoveredAntDevice,
   PacketLogEntry,
   WebUsbAntStick,
@@ -54,6 +67,31 @@ import {
 export interface ActiveDevice {
   deviceId: number;
   deviceType: number;
+}
+
+export type DeviceConnectionState = 'disconnected' | 'searching' | 'connected' | 'lost';
+
+export const DEVICE_RX_TIMEOUT_MS = 8_000; // ~32 missed 4 Hz ANT+ broadcast packets
+
+export function evaluateConnectionState(params: {
+  hasActiveDevice: boolean;
+  connectedAtMs: number | null;
+  lastRxMs: number | null;
+  channelClosed: boolean;
+  nowMs: number;
+  timeoutMs?: number;
+}): DeviceConnectionState {
+  if (!params.hasActiveDevice) return 'disconnected';
+  if (params.channelClosed) return 'lost';
+
+  const timeoutMs = params.timeoutMs ?? DEVICE_RX_TIMEOUT_MS;
+  if (params.lastRxMs !== null) {
+    return params.nowMs - params.lastRxMs >= timeoutMs ? 'lost' : 'connected';
+  }
+  if (params.connectedAtMs !== null && params.nowMs - params.connectedAtMs >= timeoutMs) {
+    return 'lost';
+  }
+  return 'searching';
 }
 
 export interface RideSample {
@@ -81,14 +119,28 @@ const MPS_TO_MPH = 2.23693629;
 export function useAntDevice() {
   const stickRef = useRef<WebUsbAntStick | null>(null);
   const activeDeviceRef = useRef<ActiveDevice | null>(null);
+  const powerMeterDeviceRef = useRef<ActiveDevice | null>(null);
+  const scanningRef = useRef(false);
   const logPausedRef = useRef(false);
+  const recorderRef = useRef<AntSessionRecorder>(new AntSessionRecorder());
 
   const [webUsbSupported] = useState(() => isWebUsbSupported());
+  const [fileSystemSaveSupported] = useState(() => isFileSystemSaveSupported());
   const [stickConnected, setStickConnected] = useState(false);
   const [stickName, setStickName] = useState('');
   const [scanning, setScanning] = useState(false);
   const [discovered, setDiscovered] = useState<DiscoveredAntDevice[]>([]);
   const [activeDevice, setActiveDevice] = useState<ActiveDevice | null>(null);
+  const [deviceConnectionState, setDeviceConnectionState] =
+    useState<DeviceConnectionState>('disconnected');
+  const [powerMeterDevice, setPowerMeterDevice] = useState<ActiveDevice | null>(null);
+  const [powerMeterConnectionState, setPowerMeterConnectionState] =
+    useState<DeviceConnectionState>('disconnected');
+  const [powerMeterTelemetry, setPowerMeterTelemetry] = useState<BikePowerTelemetry | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<RecordingMode | null>(null);
+  const [recordingFilename, setRecordingFilename] = useState('');
+  const [recordedPacketCount, setRecordedPacketCount] = useState(0);
   const [statusMessage, setStatusMessage] = useState('Plug in an ANT+ USB stick to begin.');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -115,6 +167,16 @@ export function useAntDevice() {
   const latestExtraRef = useRef<IrtExtraInfo | null>(null);
   const powerHistoryRef = useRef<Array<{ t: number; w: number }>>([]);
   const lastSampleMsRef = useRef(0);
+  const connectedAtMsRef = useRef<number | null>(null);
+  const lastRxMsRef = useRef<number | null>(null);
+  const channelClosedRef = useRef(false);
+  const deviceConnectionStateRef = useRef<DeviceConnectionState>('disconnected');
+  const pmConnectedAtMsRef = useRef<number | null>(null);
+  const pmLastRxMsRef = useRef<number | null>(null);
+  const pmChannelClosedRef = useRef(false);
+  const pmConnectionStateRef = useRef<DeviceConnectionState>('disconnected');
+  const autoReadCalDoneRef = useRef(false);
+  const readingCalRef = useRef(false);
   const [productInfo, setProductInfo] = useState<ProductInfo | null>(null);
   const [manufacturerInfo, setManufacturerInfo] = useState<ManufacturerInfo | null>(null);
   const [batteryStatus, setBatteryStatus] = useState<BatteryStatus | null>(null);
@@ -125,16 +187,154 @@ export function useAntDevice() {
   const [packetLogs, setPacketLogs] = useState<PacketLogEntry[]>([]);
   const [logPaused, setLogPaused] = useState(false);
 
+  // Latest metadata refs so recorder snapshots always have fresh calibration context
+  const productInfoRef = useRef<ProductInfo | null>(null);
+  const manufacturerInfoRef = useRef<ManufacturerInfo | null>(null);
+  const batteryStatusRef = useRef<BatteryStatus | null>(null);
+  const legacyCalRef = useRef<LegacyCalibrationState>({});
+  const fecSettingsRef = useRef<FecIrtSettings | null>(null);
+  const fecUserConfigRef = useRef<FecUserConfig | null>(null);
+  const fecPowerAdjustRef = useRef<FecPowerAdjustSettings | null>(null);
+
+  const getSessionMetadata = useCallback(
+    (): SessionMetadata => ({
+      trainer: activeDeviceRef.current,
+      powerMeter: powerMeterDeviceRef.current,
+      productInfo: productInfoRef.current,
+      manufacturerInfo: manufacturerInfoRef.current,
+      batteryStatus: batteryStatusRef.current,
+      fecSettings: fecSettingsRef.current,
+      fecUserConfig: fecUserConfigRef.current,
+      fecPowerAdjust: fecPowerAdjustRef.current,
+      legacyCal: legacyCalRef.current,
+    }),
+    [],
+  );
+
   useEffect(() => {
     logPausedRef.current = logPaused;
   }, [logPaused]);
+
+  useEffect(() => {
+    scanningRef.current = scanning;
+  }, [scanning]);
 
   useEffect(() => {
     activeDeviceRef.current = activeDevice;
   }, [activeDevice]);
 
   useEffect(() => {
+    powerMeterDeviceRef.current = powerMeterDevice;
+  }, [powerMeterDevice]);
+
+  useEffect(() => {
+    deviceConnectionStateRef.current = deviceConnectionState;
+  }, [deviceConnectionState]);
+
+  useEffect(() => {
+    pmConnectionStateRef.current = powerMeterConnectionState;
+  }, [powerMeterConnectionState]);
+
+  useEffect(() => {
+    productInfoRef.current = productInfo;
+  }, [productInfo]);
+
+  useEffect(() => {
+    manufacturerInfoRef.current = manufacturerInfo;
+  }, [manufacturerInfo]);
+
+  useEffect(() => {
+    batteryStatusRef.current = batteryStatus;
+  }, [batteryStatus]);
+
+  useEffect(() => {
+    legacyCalRef.current = legacyCal;
+  }, [legacyCal]);
+
+  useEffect(() => {
+    fecSettingsRef.current = fecSettings;
+  }, [fecSettings]);
+
+  useEffect(() => {
+    fecUserConfigRef.current = fecUserConfig;
+  }, [fecUserConfig]);
+
+  useEffect(() => {
+    fecPowerAdjustRef.current = fecPowerAdjust;
+  }, [fecPowerAdjust]);
+
+  // Periodically sync recorded packet count to UI without re-rendering on every ANT packet
+  useEffect(() => {
+    if (!recording) return;
+    const timer = setInterval(() => {
+      setRecordedPacketCount(recorderRef.current.count);
+      const writeErr = recorderRef.current.writeError;
+      if (writeErr) {
+        setError(`ANT log write error: ${writeErr}`);
+      }
+    }, 500);
+    return () => clearInterval(timer);
+  }, [recording]);
+
+  // Watchdog: mark trainer disconnected ('lost') if no ANT+ broadcasts arrive within DEVICE_RX_TIMEOUT_MS
+  useEffect(() => {
+    if (!activeDevice) {
+      setDeviceConnectionState('disconnected');
+      return;
+    }
+
+    const timer = setInterval(() => {
+      const next = evaluateConnectionState({
+        hasActiveDevice: Boolean(activeDeviceRef.current),
+        connectedAtMs: connectedAtMsRef.current,
+        lastRxMs: lastRxMsRef.current,
+        channelClosed: channelClosedRef.current,
+        nowMs: Date.now(),
+      });
+      if (next !== deviceConnectionStateRef.current) {
+        deviceConnectionStateRef.current = next;
+        setDeviceConnectionState(next);
+        if (next === 'lost') {
+          const id = activeDeviceRef.current?.deviceId || 'wildcard';
+          setStatusMessage(
+            `Device ${id} disconnected (no signal for ${Math.round(DEVICE_RX_TIMEOUT_MS / 1000)}s). Spin rollers to wake or reconnect.`,
+          );
+        }
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [activeDevice]);
+
+  // Watchdog: mark external Power Meter disconnected ('lost') if no ANT+ broadcasts arrive
+  useEffect(() => {
+    if (!powerMeterDevice) {
+      setPowerMeterConnectionState('disconnected');
+      return;
+    }
+
+    const timer = setInterval(() => {
+      const next = evaluateConnectionState({
+        hasActiveDevice: Boolean(powerMeterDeviceRef.current),
+        connectedAtMs: pmConnectedAtMsRef.current,
+        lastRxMs: pmLastRxMsRef.current,
+        channelClosed: pmChannelClosedRef.current,
+        nowMs: Date.now(),
+      });
+      if (next !== pmConnectionStateRef.current) {
+        pmConnectionStateRef.current = next;
+        setPowerMeterConnectionState(next);
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [powerMeterDevice]);
+
+  useEffect(() => {
     return () => {
+      if (recorderRef.current.isRecording) {
+        void recorderRef.current.stop().catch(() => {});
+      }
       void stickRef.current?.close();
     };
   }, []);
@@ -212,81 +412,206 @@ export function useAntDevice() {
     }
   }, []);
 
-  const handlePage = useCallback((data: Uint8Array, extended?: DiscoveredAntDevice) => {
-    if (extended) {
-      setDiscovered((prev) => {
-        const idx = prev.findIndex(
-          (d) => d.deviceId === extended.deviceId && d.deviceType === extended.deviceType,
-        );
-        if (idx === -1) return [...prev, extended];
-        const copy = [...prev];
-        copy[idx] = extended;
-        return copy;
-      });
-      return;
-    }
-
-    const page = data[0];
-    if (page === AntPage.IRT_EXTRA_INFO || page === AntPage.IRT_EXTRA_INFO_LEGACY) {
-      const decoded = decodeIrtExtraInfo(data);
-      latestExtraRef.current = decoded;
-      setExtraInfo(decoded);
-      recordRidePoint(Date.now());
-      return;
-    }
-    if (page === AntPage.PRODUCT_INFO) {
-      setProductInfo(decodeProductInfo(data));
-      return;
-    }
-    if (page === AntPage.MANUFACTURER_INFO) {
-      setManufacturerInfo(decodeManufacturerInfo(data));
-      return;
-    }
-    if (page === AntPage.BATTERY_STATUS) {
-      setBatteryStatus(decodeBatteryStatus(data));
-      return;
-    }
-    if (page === AntPage.GET_SET_PARAM) {
-      const decoded = decodeLegacyGetSetSubpage(data);
-      if (Object.keys(decoded).length > 0) {
-        setLegacyCal((prev) => ({ ...prev, ...decoded }));
-      }
-      return;
-    }
-    if (page === AntPage.IRT_SETTINGS) {
-      setFecSettings(decodeFecIrtSettings(data));
-      return;
-    }
-    if (page === AntPage.USER_CONFIGURATION) {
-      setFecUserConfig(decodeFecUserConfig(data));
-      return;
-    }
-    if (page === AntPage.IRT_POWER_ADJUST) {
-      setFecPowerAdjust(decodeFecPowerAdjust(data));
-      return;
-    }
-
-    const dev = activeDeviceRef.current;
-    if (dev) {
-      const t = decodeTrainerTelemetry(data, dev.deviceType);
-      if (Object.keys(t).length > 0) {
-        if (t.elapsedTimeRaw !== undefined) {
-          accumElapsedQtrRef.current += accumulateRollover8(
-            prevElapsedRawRef.current,
-            t.elapsedTimeRaw,
+  const handlePage = useCallback(
+    (data: Uint8Array, extended?: DiscoveredAntDevice, channel = ANT_CHANNEL_TRAINER) => {
+      if (extended) {
+        setDiscovered((prev) => {
+          const idx = prev.findIndex(
+            (d) => d.deviceId === extended.deviceId && d.deviceType === extended.deviceType,
           );
-          prevElapsedRawRef.current = t.elapsedTimeRaw;
-        }
-        if (t.distanceRaw !== undefined) {
-          accumDistMetersRef.current += accumulateRollover8(prevDistRawRef.current, t.distanceRaw);
-          prevDistRawRef.current = t.distanceRaw;
-        }
-        latestTelemetryRef.current = { ...latestTelemetryRef.current, ...t };
-        setTelemetry(latestTelemetryRef.current);
-        recordRidePoint(Date.now());
+          if (idx === -1) return [...prev, extended];
+          const copy = [...prev];
+          copy[idx] = extended;
+          return copy;
+        });
+        return;
       }
+
+      // External Bike Power meter on Channel 1
+      if (channel === ANT_CHANNEL_POWER_METER) {
+        if (powerMeterDeviceRef.current) {
+          pmLastRxMsRef.current = Date.now();
+          pmChannelClosedRef.current = false;
+          if (pmConnectionStateRef.current !== 'connected') {
+            pmConnectionStateRef.current = 'connected';
+            setPowerMeterConnectionState('connected');
+          }
+        }
+        const bp = decodeBikePowerData(data);
+        if (bp) {
+          setPowerMeterTelemetry((prev) => ({
+            ...(prev ?? {}),
+            ...bp,
+          }));
+        }
+        return;
+      }
+
+      // Any non-extended page on the open trainer channel proves the device is alive.
+      if (activeDeviceRef.current) {
+        lastRxMsRef.current = Date.now();
+        channelClosedRef.current = false;
+        if (deviceConnectionStateRef.current !== 'connected') {
+          const wasLost = deviceConnectionStateRef.current === 'lost';
+          deviceConnectionStateRef.current = 'connected';
+          setDeviceConnectionState('connected');
+          if (wasLost) {
+            setStatusMessage(
+              `Reconnected to device ${activeDeviceRef.current.deviceId || 'wildcard'}.`,
+            );
+          }
+        }
+      }
+
+      const page = data[0];
+      if (page === AntPage.IRT_EXTRA_INFO || page === AntPage.IRT_EXTRA_INFO_LEGACY) {
+        const decoded = decodeIrtExtraInfo(data);
+        latestExtraRef.current = decoded;
+        setExtraInfo(decoded);
+        recordRidePoint(Date.now());
+        return;
+      }
+      if (page === AntPage.PRODUCT_INFO) {
+        const decoded = decodeProductInfo(data);
+        productInfoRef.current = decoded;
+        setProductInfo(decoded);
+        recorderRef.current.recordMeta(getSessionMetadata());
+        return;
+      }
+      if (page === AntPage.MANUFACTURER_INFO) {
+        const decoded = decodeManufacturerInfo(data);
+        manufacturerInfoRef.current = decoded;
+        setManufacturerInfo(decoded);
+        recorderRef.current.recordMeta(getSessionMetadata());
+        return;
+      }
+      if (page === AntPage.BATTERY_STATUS) {
+        const decoded = decodeBatteryStatus(data);
+        batteryStatusRef.current = decoded;
+        setBatteryStatus(decoded);
+        return;
+      }
+      if (page === AntPage.GET_SET_PARAM) {
+        const decoded = decodeLegacyGetSetSubpage(data);
+        if (Object.keys(decoded).length > 0) {
+          legacyCalRef.current = { ...legacyCalRef.current, ...decoded };
+          setLegacyCal(legacyCalRef.current);
+          recorderRef.current.recordMeta(getSessionMetadata());
+        }
+        return;
+      }
+      if (page === AntPage.IRT_SETTINGS) {
+        const decoded = decodeFecIrtSettings(data);
+        fecSettingsRef.current = decoded;
+        setFecSettings(decoded);
+        recorderRef.current.recordMeta(getSessionMetadata());
+        return;
+      }
+      if (page === AntPage.USER_CONFIGURATION) {
+        const decoded = decodeFecUserConfig(data);
+        fecUserConfigRef.current = decoded;
+        setFecUserConfig(decoded);
+        recorderRef.current.recordMeta(getSessionMetadata());
+        return;
+      }
+      if (page === AntPage.IRT_POWER_ADJUST) {
+        const decoded = decodeFecPowerAdjust(data);
+        fecPowerAdjustRef.current = decoded;
+        setFecPowerAdjust(decoded);
+        recorderRef.current.recordMeta(getSessionMetadata());
+        return;
+      }
+
+      const dev = activeDeviceRef.current;
+      if (dev) {
+        const t = decodeTrainerTelemetry(data, dev.deviceType);
+        if (Object.keys(t).length > 0) {
+          if (t.elapsedTimeRaw !== undefined) {
+            accumElapsedQtrRef.current += accumulateRollover8(
+              prevElapsedRawRef.current,
+              t.elapsedTimeRaw,
+            );
+            prevElapsedRawRef.current = t.elapsedTimeRaw;
+          }
+          if (t.distanceRaw !== undefined) {
+            accumDistMetersRef.current += accumulateRollover8(prevDistRawRef.current, t.distanceRaw);
+            prevDistRawRef.current = t.distanceRaw;
+          }
+          latestTelemetryRef.current = { ...latestTelemetryRef.current, ...t };
+          setTelemetry(latestTelemetryRef.current);
+          recordRidePoint(Date.now());
+        }
+      }
+    },
+    [getSessionMetadata, recordRidePoint],
+  );
+
+  const buildPacketContext = useCallback((channel: number): PacketRecordContext => {
+    if (channel === ANT_CHANNEL_POWER_METER) {
+      const pm = powerMeterDeviceRef.current;
+      return {
+        source: 'power_meter',
+        deviceId: pm?.deviceId,
+        deviceType: pm?.deviceType ?? DeviceType.BIKE_POWER,
+      };
     }
-  }, [recordRidePoint]);
+    if (channel === ANT_CHANNEL_TRAINER) {
+      if (scanningRef.current) {
+        return { source: 'scan' };
+      }
+      const dev = activeDeviceRef.current;
+      return {
+        source: 'trainer',
+        deviceId: dev?.deviceId,
+        deviceType: dev?.deviceType,
+      };
+    }
+    return { source: 'other' };
+  }, []);
+
+  const stopRecording = useCallback(async () => {
+    const rec = recorderRef.current;
+    if (!rec.isRecording) return;
+    setError(null);
+    try {
+      const res = await rec.stop();
+      setRecording(false);
+      setRecordingMode(null);
+      setRecordedPacketCount(res.packetCount);
+      if (res.mode === 'memory' && res.jsonlContent) {
+        triggerJsonlDownload(res.filename, res.jsonlContent);
+      }
+      setStatusMessage(
+        `Saved ANT+ log (${res.packetCount.toLocaleString()} packets) to ${res.filename}.`,
+      );
+    } catch (err) {
+      setRecording(false);
+      setRecordingMode(null);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const startRecording = useCallback(
+    async (preferStream = true) => {
+      const rec = recorderRef.current;
+      if (rec.isRecording) return;
+      setError(null);
+      try {
+        const started = await rec.start(getSessionMetadata(), { preferStream });
+        if (!started) return; // User cancelled save picker
+        setRecording(true);
+        setRecordingMode(rec.currentMode);
+        setRecordingFilename(rec.currentFilename);
+        setRecordedPacketCount(0);
+        const modeLabel =
+          rec.currentMode === 'stream' ? 'streaming to' : 'buffering for download as';
+        setStatusMessage(`Recording ANT+ log (${modeLabel} ${rec.currentFilename}).`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [getSessionMetadata],
+  );
 
   const connectStick = useCallback(async () => {
     setError(null);
@@ -295,16 +620,62 @@ export function useAntDevice() {
       const stick = new WebUsbAntStick();
       stick.onPage = handlePage;
       stick.onPacketLog = (entry) => {
+        if (recorderRef.current.isRecording) {
+          recorderRef.current.recordPacket(entry, buildPacketContext(entry.channel));
+        }
         if (logPausedRef.current) return;
         setPacketLogs((prev) => {
           const next = [entry, ...prev];
           return next.length > MAX_LOG_ENTRIES ? next.slice(0, MAX_LOG_ENTRIES) : next;
         });
       };
+      stick.onChannelEvent = (eventCode, channel) => {
+        const isTimeoutOrClose =
+          eventCode === AntEventCode.EVENT_CHANNEL_CLOSED ||
+          eventCode === AntEventCode.EVENT_RX_SEARCH_TIMEOUT;
+        if (!isTimeoutOrClose) return;
+
+        if (channel === ANT_CHANNEL_POWER_METER) {
+          if (!powerMeterDeviceRef.current) return;
+          pmChannelClosedRef.current = true;
+          if (pmConnectionStateRef.current !== 'lost') {
+            pmConnectionStateRef.current = 'lost';
+            setPowerMeterConnectionState('lost');
+          }
+          return;
+        }
+
+        if (channel === ANT_CHANNEL_TRAINER) {
+          if (!activeDeviceRef.current) return;
+          channelClosedRef.current = true;
+          if (deviceConnectionStateRef.current !== 'lost') {
+            deviceConnectionStateRef.current = 'lost';
+            setDeviceConnectionState('lost');
+            const id = activeDeviceRef.current.deviceId || 'wildcard';
+            setStatusMessage(`Device ${id} disconnected (ANT+ channel timed out).`);
+          }
+        }
+      };
       stick.onDisconnect = (reason) => {
         setStickConnected(false);
         setScanning(false);
+        scanningRef.current = false;
+        activeDeviceRef.current = null;
         setActiveDevice(null);
+        connectedAtMsRef.current = null;
+        lastRxMsRef.current = null;
+        channelClosedRef.current = false;
+        autoReadCalDoneRef.current = false;
+        deviceConnectionStateRef.current = 'disconnected';
+        setDeviceConnectionState('disconnected');
+        powerMeterDeviceRef.current = null;
+        setPowerMeterDevice(null);
+        pmConnectedAtMsRef.current = null;
+        pmLastRxMsRef.current = null;
+        pmChannelClosedRef.current = false;
+        pmConnectionStateRef.current = 'disconnected';
+        setPowerMeterConnectionState('disconnected');
+        setPowerMeterTelemetry(null);
         setStatusMessage(`USB stick disconnected${reason ? `: ${reason}` : ''}`);
       };
 
@@ -318,21 +689,40 @@ export function useAntDevice() {
     } finally {
       setBusy(false);
     }
-  }, [handlePage]);
+  }, [buildPacketContext, handlePage]);
 
   const disconnectStick = useCallback(async () => {
     setBusy(true);
     try {
+      if (recorderRef.current.isRecording) {
+        await stopRecording();
+      }
       await stickRef.current?.close();
       stickRef.current = null;
       setStickConnected(false);
       setScanning(false);
+      scanningRef.current = false;
+      activeDeviceRef.current = null;
       setActiveDevice(null);
+      connectedAtMsRef.current = null;
+      lastRxMsRef.current = null;
+      channelClosedRef.current = false;
+      autoReadCalDoneRef.current = false;
+      deviceConnectionStateRef.current = 'disconnected';
+      setDeviceConnectionState('disconnected');
+      powerMeterDeviceRef.current = null;
+      setPowerMeterDevice(null);
+      pmConnectedAtMsRef.current = null;
+      pmLastRxMsRef.current = null;
+      pmChannelClosedRef.current = false;
+      pmConnectionStateRef.current = 'disconnected';
+      setPowerMeterConnectionState('disconnected');
+      setPowerMeterTelemetry(null);
       setStatusMessage('Disconnected.');
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [stopRecording]);
 
   const startScan = useCallback(async () => {
     const stick = stickRef.current;
@@ -340,11 +730,27 @@ export function useAntDevice() {
     setError(null);
     setBusy(true);
     try {
+      activeDeviceRef.current = null;
       setActiveDevice(null);
+      connectedAtMsRef.current = null;
+      lastRxMsRef.current = null;
+      channelClosedRef.current = false;
+      autoReadCalDoneRef.current = false;
+      deviceConnectionStateRef.current = 'disconnected';
+      setDeviceConnectionState('disconnected');
+      powerMeterDeviceRef.current = null;
+      setPowerMeterDevice(null);
+      pmConnectedAtMsRef.current = null;
+      pmLastRxMsRef.current = null;
+      pmChannelClosedRef.current = false;
+      pmConnectionStateRef.current = 'disconnected';
+      setPowerMeterConnectionState('disconnected');
+      setPowerMeterTelemetry(null);
       setDiscovered([]);
       await stick.startScan();
+      scanningRef.current = true;
       setScanning(true);
-      setStatusMessage('Scanning for ANT+ devices… spin rollers to wake if asleep.');
+      setStatusMessage('Scanning for ANT+ devices… spin rollers or pedals to wake if asleep.');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -355,7 +761,8 @@ export function useAntDevice() {
   const stopScan = useCallback(async () => {
     const stick = stickRef.current;
     if (!stick) return;
-    await stick.closeChannel();
+    await stick.closeChannel(ANT_CHANNEL_TRAINER);
+    scanningRef.current = false;
     setScanning(false);
     setStatusMessage('Scan stopped.');
   }, []);
@@ -365,7 +772,14 @@ export function useAntDevice() {
     if (!stick) return;
     setBusy(true);
     try {
-      await stick.closeChannel();
+      activeDeviceRef.current = null;
+      connectedAtMsRef.current = null;
+      lastRxMsRef.current = null;
+      channelClosedRef.current = false;
+      autoReadCalDoneRef.current = false;
+      deviceConnectionStateRef.current = 'disconnected';
+      setDeviceConnectionState('disconnected');
+      await stick.closeChannel(ANT_CHANNEL_TRAINER);
       setActiveDevice(null);
       setExtraInfo(null);
       latestExtraRef.current = null;
@@ -377,39 +791,124 @@ export function useAntDevice() {
     }
   }, []);
 
-  const connectDevice = useCallback(async (deviceId: number, deviceType: number) => {
+  const connectDevice = useCallback(
+    async (deviceId: number, deviceType: number) => {
+      const stick = stickRef.current;
+      if (!stick) return;
+      setError(null);
+      setBusy(true);
+      try {
+        scanningRef.current = false;
+        setScanning(false);
+        setExtraInfo(null);
+        latestExtraRef.current = null;
+        latestTelemetryRef.current = {};
+        setTelemetry({});
+        resetRide();
+        productInfoRef.current = null;
+        manufacturerInfoRef.current = null;
+        batteryStatusRef.current = null;
+        legacyCalRef.current = {};
+        fecSettingsRef.current = null;
+        fecUserConfigRef.current = null;
+        fecPowerAdjustRef.current = null;
+        setProductInfo(null);
+        setManufacturerInfo(null);
+        setBatteryStatus(null);
+        setLegacyCal({});
+        setFecSettings(null);
+        setFecUserConfig(null);
+        setFecPowerAdjust(null);
+
+        const period =
+          deviceType === DeviceType.BIKE_POWER ? ChannelPeriod.BIKE_POWER : ChannelPeriod.FEC;
+        activeDeviceRef.current = null;
+        connectedAtMsRef.current = null;
+        lastRxMsRef.current = null;
+        channelClosedRef.current = false;
+        autoReadCalDoneRef.current = false;
+        await stick.openChannel(deviceId, deviceType, period, ANT_CHANNEL_TRAINER);
+        const dev = { deviceId, deviceType };
+        activeDeviceRef.current = dev;
+        connectedAtMsRef.current = Date.now();
+        deviceConnectionStateRef.current = 'searching';
+        setActiveDevice(dev);
+        setDeviceConnectionState('searching');
+        recorderRef.current.recordMeta(getSessionMetadata());
+        const label = deviceType === DeviceType.FEC ? 'FE-C (0x11)' : 'Bike Power (0x0B)';
+        setStatusMessage(`Searching for device ${deviceId || 'wildcard'} via ${label}…`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [getSessionMetadata, resetRide],
+  );
+
+  const connectPowerMeter = useCallback(
+    async (deviceId: number) => {
+      const stick = stickRef.current;
+      if (!stick) return;
+      setError(null);
+      setBusy(true);
+      try {
+        if (scanningRef.current) {
+          await stick.closeChannel(ANT_CHANNEL_TRAINER);
+          scanningRef.current = false;
+          setScanning(false);
+        }
+        powerMeterDeviceRef.current = null;
+        pmConnectedAtMsRef.current = null;
+        pmLastRxMsRef.current = null;
+        pmChannelClosedRef.current = false;
+        setPowerMeterTelemetry(null);
+
+        await stick.openChannel(
+          deviceId,
+          DeviceType.BIKE_POWER,
+          ChannelPeriod.BIKE_POWER,
+          ANT_CHANNEL_POWER_METER,
+        );
+        const pmDev: ActiveDevice = { deviceId, deviceType: DeviceType.BIKE_POWER };
+        powerMeterDeviceRef.current = pmDev;
+        pmConnectedAtMsRef.current = Date.now();
+        pmConnectionStateRef.current = 'searching';
+        setPowerMeterDevice(pmDev);
+        setPowerMeterConnectionState('searching');
+        recorderRef.current.recordMeta(getSessionMetadata());
+        setStatusMessage(
+          `Searching for Power Meter ${deviceId || 'wildcard'} on ANT+ Ch 1…`,
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [getSessionMetadata],
+  );
+
+  const disconnectPowerMeter = useCallback(async () => {
     const stick = stickRef.current;
     if (!stick) return;
-    setError(null);
     setBusy(true);
     try {
-      setScanning(false);
-      setExtraInfo(null);
-      latestExtraRef.current = null;
-      latestTelemetryRef.current = {};
-      setTelemetry({});
-      resetRide();
-      setProductInfo(null);
-      setManufacturerInfo(null);
-      setBatteryStatus(null);
-      setLegacyCal({});
-      setFecSettings(null);
-      setFecUserConfig(null);
-      setFecPowerAdjust(null);
-
-      const period =
-        deviceType === DeviceType.BIKE_POWER ? ChannelPeriod.BIKE_POWER : ChannelPeriod.FEC;
-      await stick.openChannel(deviceId, deviceType, period);
-      const dev = { deviceId, deviceType };
-      setActiveDevice(dev);
-      const label = deviceType === DeviceType.FEC ? 'FE-C (0x11)' : 'Bike Power (0x0B)';
-      setStatusMessage(`Tracking device ${deviceId || 'wildcard'} via ${label}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      powerMeterDeviceRef.current = null;
+      pmConnectedAtMsRef.current = null;
+      pmLastRxMsRef.current = null;
+      pmChannelClosedRef.current = false;
+      pmConnectionStateRef.current = 'disconnected';
+      await stick.closeChannel(ANT_CHANNEL_POWER_METER);
+      setPowerMeterDevice(null);
+      setPowerMeterConnectionState('disconnected');
+      setPowerMeterTelemetry(null);
+      recorderRef.current.recordMeta(getSessionMetadata());
+      setStatusMessage('Disconnected from Power Meter.');
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [getSessionMetadata]);
 
   const sendPayload = useCallback(async (payload: Uint8Array, label: string) => {
     const stick = stickRef.current;
@@ -462,10 +961,15 @@ export function useAntDevice() {
   const readAllCalibration = useCallback(async () => {
     const stick = stickRef.current;
     const dev = activeDeviceRef.current;
-    if (!stick || !dev) return;
+    if (!stick || !dev || readingCalRef.current) return;
 
+    readingCalRef.current = true;
     setError(null);
     setBusy(true);
+    legacyCalRef.current = {};
+    fecSettingsRef.current = null;
+    fecUserConfigRef.current = null;
+    fecPowerAdjustRef.current = null;
     setLegacyCal({});
     setFecSettings(null);
     setFecUserConfig(null);
@@ -473,6 +977,7 @@ export function useAntDevice() {
     setStatusMessage('Reading firmware info & calibration…');
 
     const tryReq = async (payload: Uint8Array, note: string) => {
+      if (activeDeviceRef.current !== dev || !stickRef.current?.isConnected) return;
       try {
         await stick.sendAcknowledged(payload, 2, note);
       } catch {
@@ -506,11 +1011,32 @@ export function useAntDevice() {
           await tryReq(encodeLegacyRequestSubpage(sub), label);
         }
       }
-      setStatusMessage('Finished calibration readout.');
+      if (activeDeviceRef.current === dev) {
+        setStatusMessage('Finished calibration readout.');
+      }
     } finally {
+      readingCalRef.current = false;
       setBusy(false);
     }
   }, []);
+
+  // Automatically read firmware info & calibration once a connected roller begins broadcasting
+  useEffect(() => {
+    if (!activeDevice || deviceConnectionState !== 'connected' || autoReadCalDoneRef.current) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (
+        !autoReadCalDoneRef.current &&
+        activeDeviceRef.current &&
+        deviceConnectionStateRef.current === 'connected'
+      ) {
+        autoReadCalDoneRef.current = true;
+        void readAllCalibration();
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [activeDevice, deviceConnectionState, readAllCalibration]);
 
   const writeLegacyCrr = useCallback(
     (slope: number, intercept: number) =>
@@ -736,13 +1262,26 @@ export function useAntDevice() {
 
   const clearLogs = useCallback(() => setPacketLogs([]), []);
 
+  const recordMarker = useCallback((label: string, details?: Record<string, unknown>) => {
+    recorderRef.current.recordMarker(label, details);
+  }, []);
+
   return {
     webUsbSupported,
+    fileSystemSaveSupported,
     stickConnected,
     stickName,
     scanning,
     discovered,
     activeDevice,
+    deviceConnectionState,
+    powerMeterDevice,
+    powerMeterConnectionState,
+    powerMeterTelemetry,
+    recording,
+    recordingMode,
+    recordingFilename,
+    recordedPacketCount,
     statusMessage,
     error,
     busy,
@@ -768,6 +1307,11 @@ export function useAntDevice() {
     stopScan,
     connectDevice,
     disconnectDevice,
+    connectPowerMeter,
+    disconnectPowerMeter,
+    startRecording,
+    stopRecording,
+    recordMarker,
     moveServo,
     blinkLed,
     enterDfu,

@@ -7,6 +7,7 @@ import {
   SERVO_LIMITS,
   SettingsBit,
 } from './ant/irtProtocol';
+import { ANT_CHANNEL_POWER_METER } from './ant/webusbAnt';
 import {
   buildSettingsBackup,
   formatBackupSummary,
@@ -18,6 +19,7 @@ import {
   flashNordicLegacyDfu,
   isWebBluetoothSupported,
 } from './dfu/nordicLegacyDfu';
+import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
 import { useAntDevice } from './hooks/useAntDevice';
 import { useWakeLock } from './hooks/useWakeLock';
@@ -41,12 +43,13 @@ const SETTINGS_OPTIONS = [
 
 export function App() {
   const ant = useAntDevice();
-  const [activeTab, setActiveTab] = useState<'bench' | 'ride'>('bench');
-  const wakeLock = useWakeLock(activeTab === 'ride');
+  const [activeTab, setActiveTab] = useState<'bench' | 'ride' | 'calibration'>('bench');
+  const wakeLock = useWakeLock(activeTab === 'ride' || activeTab === 'calibration');
 
   // Manual connect fields
   const [manualId, setManualId] = useState('0');
   const [manualType, setManualType] = useState<number>(DeviceType.BIKE_POWER);
+  const [manualPmId, setManualPmId] = useState('0');
   const [showAllDevices, setShowAllDevices] = useState(false);
 
   // Servo & trainer mode controls
@@ -78,7 +81,7 @@ export function App() {
   const [pmMinSpeed, setPmMinSpeed] = useState('0');
 
   // Log filter
-  const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt'>('all');
+  const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt' | 'pm'>('all');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // BLE DFU firmware update state (bootloader v1.3+ custom Inside Ride UUID)
@@ -222,18 +225,70 @@ export function App() {
       : d.deviceType === DeviceType.FEC || d.deviceType === DeviceType.BIKE_POWER,
   );
 
+  // Include activeDevice and powerMeterDevice in the Scan & Connect list even if connected manually
+  const listedDevices = (() => {
+    const extra: typeof visibleDevices = [];
+    const hasEntry = (id: number, type: number) =>
+      visibleDevices.some((d) => d.deviceId === id && d.deviceType === type) ||
+      extra.some((d) => d.deviceId === id && d.deviceType === type);
+
+    if (ant.activeDevice && !hasEntry(ant.activeDevice.deviceId, ant.activeDevice.deviceType)) {
+      extra.push({
+        deviceId: ant.activeDevice.deviceId,
+        deviceType: ant.activeDevice.deviceType,
+        transmissionType: 0,
+        lastSeenMs: 0,
+      });
+    }
+    if (
+      ant.powerMeterDevice &&
+      !hasEntry(ant.powerMeterDevice.deviceId, ant.powerMeterDevice.deviceType)
+    ) {
+      extra.push({
+        deviceId: ant.powerMeterDevice.deviceId,
+        deviceType: ant.powerMeterDevice.deviceType,
+        transmissionType: 0,
+        lastSeenMs: 0,
+      });
+    }
+    return [...extra, ...visibleDevices];
+  })();
+
+  const devicePillClass =
+    ant.deviceConnectionState === 'connected'
+      ? 'ok'
+      : ant.deviceConnectionState === 'searching'
+        ? 'warn'
+        : 'danger';
+
+  const devicePillStatus =
+    ant.deviceConnectionState === 'connected'
+      ? ''
+      : ant.deviceConnectionState === 'searching'
+        ? ' · Searching…'
+        : ' · Disconnected';
+
+  const pmPillClass =
+    ant.powerMeterConnectionState === 'connected'
+      ? 'ok'
+      : ant.powerMeterConnectionState === 'searching'
+        ? 'warn'
+        : 'danger';
+
   const visibleLogs = ant.packetLogs.filter((entry) => {
     if (logFilter === 'tx') return entry.direction === 'TX';
+    if (logFilter === 'pm') return entry.channel === ANT_CHANNEL_POWER_METER;
     if (logFilter === 'irt') {
       return (
-        entry.direction === 'TX' ||
-        entry.page === AntPage.IRT_EXTRA_INFO ||
-        entry.page === AntPage.IRT_EXTRA_INFO_LEGACY ||
-        entry.page === AntPage.GET_SET_PARAM ||
-        entry.page === AntPage.IRT_SETTINGS ||
-        entry.page === AntPage.PRODUCT_INFO ||
-        entry.page === AntPage.MANUFACTURER_INFO ||
-        entry.page === AntPage.BATTERY_STATUS
+        entry.channel !== ANT_CHANNEL_POWER_METER &&
+        (entry.direction === 'TX' ||
+          entry.page === AntPage.IRT_EXTRA_INFO ||
+          entry.page === AntPage.IRT_EXTRA_INFO_LEGACY ||
+          entry.page === AntPage.GET_SET_PARAM ||
+          entry.page === AntPage.IRT_SETTINGS ||
+          entry.page === AntPage.PRODUCT_INFO ||
+          entry.page === AntPage.MANUFACTURER_INFO ||
+          entry.page === AntPage.BATTERY_STATUS)
       );
     }
     return true;
@@ -252,14 +307,50 @@ export function App() {
             {ant.stickConnected ? `USB: ${ant.stickName}` : 'USB: Disconnected'}
           </span>
           {ant.activeDevice && (
-            <span className="pill ok">
-              ID {ant.activeDevice.deviceId || 'Wildcard'} ·{' '}
+            <span className={`pill ${devicePillClass}`}>
+              Roller {ant.activeDevice.deviceId || 'Wildcard'} ·{' '}
               {DEVICE_TYPE_LABELS[ant.activeDevice.deviceType] ??
                 `0x${ant.activeDevice.deviceType.toString(16)}`}
+              {devicePillStatus}
+            </span>
+          )}
+          {ant.powerMeterDevice && (
+            <span className={`pill ${pmPillClass}`}>
+              PM {ant.powerMeterDevice.deviceId || 'Wildcard'}
+              {ant.powerMeterConnectionState === 'connected' &&
+              ant.powerMeterTelemetry?.instantPowerW !== undefined
+                ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                : ant.powerMeterConnectionState === 'searching'
+                  ? ' · Searching…'
+                  : ant.powerMeterConnectionState === 'lost'
+                    ? ' · No signal'
+                    : ''}
             </span>
           )}
         </div>
         <div className="row">
+          {ant.stickConnected &&
+            (!ant.recording ? (
+              <button
+                className="btn sm"
+                onClick={() => void ant.startRecording(true)}
+                title={
+                  ant.fileSystemSaveSupported
+                    ? 'Stream all ANT+ messages to a .jsonl file on disk'
+                    : 'Record all ANT+ messages and download as .jsonl when stopped'
+                }
+              >
+                ● Record ANT Log
+              </button>
+            ) : (
+              <button
+                className="btn danger sm"
+                onClick={() => void ant.stopRecording()}
+                title={`Recording to ${ant.recordingFilename}`}
+              >
+                ■ Stop Rec ({ant.recordedPacketCount.toLocaleString()})
+              </button>
+            ))}
           {!ant.stickConnected ? (
             <button
               className="btn primary"
@@ -301,6 +392,14 @@ export function App() {
         </button>
         <button
           role="tab"
+          aria-selected={activeTab === 'calibration'}
+          className={`tab-btn ${activeTab === 'calibration' ? 'active' : ''}`}
+          onClick={() => setActiveTab('calibration')}
+        >
+          Calibration Lab
+        </button>
+        <button
+          role="tab"
           aria-selected={activeTab === 'bench'}
           className={`tab-btn ${activeTab === 'bench' ? 'active' : ''}`}
           onClick={() => setActiveTab('bench')}
@@ -309,9 +408,32 @@ export function App() {
         </button>
       </nav>
 
-      {activeTab === 'ride' ? (
+      {activeTab === 'calibration' ? (
+        <CalibrationLabView
+          activeDevice={ant.activeDevice}
+          connectionState={ant.deviceConnectionState}
+          powerMeterDevice={ant.powerMeterDevice}
+          powerMeterConnectionState={ant.powerMeterConnectionState}
+          powerMeterTelemetry={ant.powerMeterTelemetry}
+          busy={ant.busy}
+          screenAwake={wakeLock.active}
+          recording={ant.recording}
+          extraInfo={ant.extraInfo}
+          telemetry={ant.telemetry}
+          onMoveServo={async (pos) => {
+            setTrainerMode('servo');
+            setServoInput(pos);
+            await ant.moveServo(pos);
+          }}
+          onRecordMarker={ant.recordMarker}
+        />
+      ) : activeTab === 'ride' ? (
         <RideView
           activeDevice={ant.activeDevice}
+          connectionState={ant.deviceConnectionState}
+          powerMeterDevice={ant.powerMeterDevice}
+          powerMeterConnectionState={ant.powerMeterConnectionState}
+          powerMeterTelemetry={ant.powerMeterTelemetry}
           busy={ant.busy}
           screenAwake={wakeLock.active}
           extraInfo={ant.extraInfo}
@@ -379,36 +501,65 @@ export function App() {
           </div>
 
           <div className="device-list">
-            {visibleDevices.length === 0 ? (
+            {listedDevices.length === 0 ? (
               <div className="muted">
                 {ant.scanning
                   ? 'Listening for ANT+ broadcasts…'
                   : 'Click Scan to discover nearby rollers, or connect manually below.'}
               </div>
             ) : (
-              visibleDevices.map((d) => {
-                const isConnected =
+              listedDevices.map((d) => {
+                const isSelectedRoller =
                   ant.activeDevice?.deviceId === d.deviceId &&
                   ant.activeDevice?.deviceType === d.deviceType;
+                const isSelectedPm =
+                  ant.powerMeterDevice?.deviceId === d.deviceId &&
+                  ant.powerMeterDevice?.deviceType === d.deviceType;
+                const borderColor = isSelectedRoller
+                  ? ant.deviceConnectionState === 'connected'
+                    ? 'rgba(34, 197, 94, 0.5)'
+                    : ant.deviceConnectionState === 'searching'
+                      ? 'rgba(245, 158, 11, 0.5)'
+                      : 'rgba(239, 68, 68, 0.55)'
+                  : isSelectedPm
+                    ? ant.powerMeterConnectionState === 'connected'
+                      ? 'rgba(192, 132, 252, 0.55)'
+                      : ant.powerMeterConnectionState === 'searching'
+                        ? 'rgba(245, 158, 11, 0.5)'
+                        : 'rgba(239, 68, 68, 0.55)'
+                    : undefined;
                 return (
                   <div
                     className="device-item"
                     key={`${d.deviceId}-${d.deviceType}`}
-                    style={
-                      isConnected
-                        ? { borderColor: 'rgba(34, 197, 94, 0.5)', opacity: 0.85 }
-                        : undefined
-                    }
+                    style={borderColor ? { borderColor } : undefined}
                   >
                     <div>
-                      <strong>ID {d.deviceId}</strong>{' '}
+                      <strong>ID {d.deviceId || 'Wildcard'}</strong>{' '}
                       <span className="muted">
                         {DEVICE_TYPE_LABELS[d.deviceType] ?? `0x${d.deviceType.toString(16)}`}
                       </span>
                     </div>
-                    {isConnected ? (
+                    {isSelectedRoller ? (
                       <div className="row">
-                        <span className="pill ok">Connected</span>
+                        {ant.deviceConnectionState === 'connected' && (
+                          <span className="pill ok">Roller Connected</span>
+                        )}
+                        {ant.deviceConnectionState === 'searching' && (
+                          <span className="pill warn">Searching…</span>
+                        )}
+                        {ant.deviceConnectionState === 'lost' && (
+                          <>
+                            <span className="pill danger">Disconnected (No signal)</span>
+                            <button
+                              className="btn primary sm"
+                              onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                              disabled={ant.busy}
+                            >
+                              Reconnect
+                            </button>
+                          </>
+                        )}
                         <button
                           className="btn sm"
                           onClick={() => void ant.disconnectDevice()}
@@ -417,14 +568,59 @@ export function App() {
                           Disconnect
                         </button>
                       </div>
+                    ) : isSelectedPm ? (
+                      <div className="row">
+                        {ant.powerMeterConnectionState === 'connected' && (
+                          <span className="pill ok">
+                            PM Connected
+                            {ant.powerMeterTelemetry?.instantPowerW !== undefined
+                              ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                              : ''}
+                          </span>
+                        )}
+                        {ant.powerMeterConnectionState === 'searching' && (
+                          <span className="pill warn">PM Searching…</span>
+                        )}
+                        {ant.powerMeterConnectionState === 'lost' && (
+                          <>
+                            <span className="pill danger">PM No signal</span>
+                            <button
+                              className="btn primary sm"
+                              onClick={() => void ant.connectPowerMeter(d.deviceId)}
+                              disabled={ant.busy}
+                            >
+                              Reconnect
+                            </button>
+                          </>
+                        )}
+                        <button
+                          className="btn sm"
+                          onClick={() => void ant.disconnectPowerMeter()}
+                          disabled={ant.busy}
+                        >
+                          Disconnect
+                        </button>
+                      </div>
                     ) : (
-                      <button
-                        className="btn primary sm"
-                        onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
-                        disabled={ant.busy}
-                      >
-                        Connect
-                      </button>
+                      <div className="row">
+                        <button
+                          className="btn primary sm"
+                          onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                          disabled={ant.busy}
+                        >
+                          Connect Roller
+                        </button>
+                        {d.deviceType === DeviceType.BIKE_POWER && (
+                          <button
+                            className="btn sm"
+                            onClick={() => void ant.connectPowerMeter(d.deviceId)}
+                            disabled={ant.busy}
+                            title="Pair as external Bike Power meter on ANT+ Channel 1"
+                          >
+                            Pair as PM
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
@@ -452,8 +648,35 @@ export function App() {
               onClick={() => void ant.connectDevice(Number(manualId) || 0, manualType)}
               disabled={!ant.stickConnected || ant.busy}
             >
-              Direct Connect
+              Direct Connect Roller
             </button>
+          </div>
+
+          <div className="row" style={{ marginTop: 8 }}>
+            <input
+              type="number"
+              value={manualPmId}
+              onChange={(e) => setManualPmId(e.target.value)}
+              placeholder="PM ID (0=any)"
+              style={{ width: 130 }}
+            />
+            <button
+              className="btn sm"
+              onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
+              disabled={!ant.stickConnected || ant.busy}
+              title="Open ANT+ Channel 1 for an external Bike Power meter"
+            >
+              Pair Power Meter (Ch 1)
+            </button>
+            {ant.powerMeterDevice && (
+              <button
+                className="btn sm"
+                onClick={() => void ant.disconnectPowerMeter()}
+                disabled={ant.busy}
+              >
+                Unpair PM
+              </button>
+            )}
           </div>
         </section>
 
@@ -1245,12 +1468,34 @@ export function App() {
           <div className="card-header">
             <h2>5. Raw ANT+ Packet Log</h2>
             <div className="row">
+              {ant.recording && (
+                <span className="pill danger">
+                  REC · {ant.recordedPacketCount.toLocaleString()} pkts ·{' '}
+                  {ant.recordingMode === 'stream' ? 'Streaming' : 'Buffered'}
+                </span>
+              )}
+              {!ant.recording ? (
+                <button
+                  className="btn primary sm"
+                  onClick={() => void ant.startRecording(true)}
+                  disabled={!ant.stickConnected}
+                >
+                  ● Record .jsonl
+                </button>
+              ) : (
+                <button className="btn danger sm" onClick={() => void ant.stopRecording()}>
+                  ■ Stop &amp; Save
+                </button>
+              )}
               <select
                 value={logFilter}
-                onChange={(e) => setLogFilter(e.target.value as 'all' | 'tx' | 'irt')}
+                onChange={(e) =>
+                  setLogFilter(e.target.value as 'all' | 'tx' | 'irt' | 'pm')
+                }
               >
                 <option value="all">All packets</option>
                 <option value="irt">IRT &amp; Calibration</option>
+                <option value="pm">Power Meter (Ch 1)</option>
                 <option value="tx">TX only</option>
               </select>
               <button className="btn sm" onClick={() => ant.setLogPaused(!ant.logPaused)}>
@@ -1273,6 +1518,9 @@ export function App() {
                   </span>
                   <span className={entry.direction === 'TX' ? 'log-tx' : 'log-rx'}>
                     {entry.direction}
+                  </span>
+                  <span className="muted">
+                    {entry.channel === ANT_CHANNEL_POWER_METER ? 'PM' : 'IRT'}
                   </span>
                   <span>p=0x{entry.page.toString(16).toUpperCase().padStart(2, '0')}</span>
                   <span>[{formatHex(entry.data)}]</span>

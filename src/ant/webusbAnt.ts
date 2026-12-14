@@ -48,6 +48,9 @@ export function isWebUsbSupported(): boolean {
   return typeof navigator !== 'undefined' && 'usb' in navigator;
 }
 
+export const ANT_CHANNEL_TRAINER = 0;
+export const ANT_CHANNEL_POWER_METER = 1;
+
 export class WebUsbAntStick {
   private device: USBDevice | null = null;
   private epIn = 0;
@@ -55,12 +58,15 @@ export class WebUsbAntStick {
   private reading = false;
   private parser = new AntFrameParser();
   private waiters: PendingWaiter[] = [];
-  private channelOpen = false;
-  private channelAssigned = false;
+  private channels = new Map<number, { assigned: boolean; open: boolean }>();
+  private extRxEnabled = false;
   private logSeq = 0;
 
-  public onPage: ((pageData: Uint8Array, extended?: DiscoveredAntDevice) => void) | null = null;
+  public onPage:
+    | ((pageData: Uint8Array, extended?: DiscoveredAntDevice, channel?: number) => void)
+    | null = null;
   public onPacketLog: ((entry: PacketLogEntry) => void) | null = null;
+  public onChannelEvent: ((eventCode: number, channel: number) => void) | null = null;
   public onDisconnect: ((reason?: string) => void) | null = null;
 
   get isConnected(): boolean {
@@ -128,84 +134,109 @@ export class WebUsbAntStick {
     }
   }
 
-  async closeChannel(): Promise<void> {
+  async closeChannel(channel = ANT_CHANNEL_TRAINER): Promise<void> {
     if (!this.isConnected) return;
-    if (this.channelOpen) {
+    const state = this.channels.get(channel);
+    if (!state) return;
+    if (state.open) {
       try {
-        await this.sendCommand(AntMsgId.CLOSE_CHANNEL, [0x00], 1000);
+        await this.sendCommand(AntMsgId.CLOSE_CHANNEL, [channel], 1000);
       } catch {
         // Ignore if already closed
       }
-      this.channelOpen = false;
+      state.open = false;
     }
-    if (this.channelAssigned) {
+    if (state.assigned) {
       try {
-        await this.sendCommand(AntMsgId.UNASSIGN_CHANNEL, [0x00], 1000);
+        await this.sendCommand(AntMsgId.UNASSIGN_CHANNEL, [channel], 1000);
       } catch {
         // Ignore if already unassigned
       }
-      this.channelAssigned = false;
+      state.assigned = false;
+    }
+    this.channels.delete(channel);
+  }
+
+  async closeAllChannels(): Promise<void> {
+    const channelIds = Array.from(this.channels.keys());
+    for (const ch of channelIds) {
+      await this.closeChannel(ch);
     }
   }
 
   async startScan(): Promise<void> {
-    await this.closeChannel();
+    // ANT RX Scan Mode requires all other channels to be closed first.
+    await this.closeAllChannels();
     await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [
-      0x00,
+      ANT_CHANNEL_TRAINER,
       AntChannelType.UNIDIRECTIONAL_RECEIVE_ONLY,
       0x00,
     ]);
-    this.channelAssigned = true;
-    await this.sendCommand(AntMsgId.CHANNEL_ID, [0x00, 0x00, 0x00, 0x00, 0x00]);
-    await this.sendCommand(AntMsgId.CHANNEL_RF_FREQ, [0x00, ANTPLUS_RF_FREQ]);
+    this.channels.set(ANT_CHANNEL_TRAINER, { assigned: true, open: false });
+    await this.sendCommand(AntMsgId.CHANNEL_ID, [ANT_CHANNEL_TRAINER, 0x00, 0x00, 0x00, 0x00]);
+    await this.sendCommand(AntMsgId.CHANNEL_RF_FREQ, [ANT_CHANNEL_TRAINER, ANTPLUS_RF_FREQ]);
     await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x01]);
-    await this.sendCommand(AntMsgId.OPEN_RX_SCAN_MODE, [0x00]);
-    this.channelOpen = true;
+    this.extRxEnabled = true;
+    await this.sendCommand(AntMsgId.OPEN_RX_SCAN_MODE, [ANT_CHANNEL_TRAINER]);
+    this.channels.set(ANT_CHANNEL_TRAINER, { assigned: true, open: true });
   }
 
-  async openChannel(deviceId: number, deviceType: number, period: number): Promise<void> {
-    await this.closeChannel();
-    await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x00]);
+  async openChannel(
+    deviceId: number,
+    deviceType: number,
+    period: number,
+    channel = ANT_CHANNEL_TRAINER,
+  ): Promise<void> {
+    await this.closeChannel(channel);
+    if (this.extRxEnabled) {
+      await this.sendCommand(AntMsgId.ENABLE_EXT_RX_MESGS, [0x00, 0x00]);
+      this.extRxEnabled = false;
+    }
     await this.sendCommand(AntMsgId.ASSIGN_CHANNEL, [
-      0x00,
+      channel,
       AntChannelType.BIDIRECTIONAL_RECEIVE,
       0x00,
     ]);
-    this.channelAssigned = true;
+    this.channels.set(channel, { assigned: true, open: false });
     await this.sendCommand(AntMsgId.CHANNEL_ID, [
-      0x00,
+      channel,
       deviceId & 0xff,
       (deviceId >> 8) & 0xff,
       deviceType & 0xff,
       0x00,
     ]);
-    await this.sendCommand(AntMsgId.CHANNEL_RF_FREQ, [0x00, ANTPLUS_RF_FREQ]);
+    await this.sendCommand(AntMsgId.CHANNEL_RF_FREQ, [channel, ANTPLUS_RF_FREQ]);
     await this.sendCommand(AntMsgId.CHANNEL_PERIOD, [
-      0x00,
+      channel,
       period & 0xff,
       (period >> 8) & 0xff,
     ]);
-    await this.sendCommand(AntMsgId.SEARCH_TIMEOUT, [0x00, 0xff]);
-    await this.sendCommand(AntMsgId.OPEN_CHANNEL, [0x00]);
-    this.channelOpen = true;
+    await this.sendCommand(AntMsgId.SEARCH_TIMEOUT, [channel, 0xff]);
+    await this.sendCommand(AntMsgId.OPEN_CHANNEL, [channel]);
+    this.channels.set(channel, { assigned: true, open: true });
   }
 
-  async sendAcknowledged(payload: Uint8Array, retries = 5, note?: string): Promise<void> {
-    if (!this.isConnected || !this.channelOpen) {
+  async sendAcknowledged(
+    payload: Uint8Array,
+    retries = 5,
+    note?: string,
+    channel = ANT_CHANNEL_TRAINER,
+  ): Promise<void> {
+    if (!this.isConnected || !this.channels.get(channel)?.open) {
       throw new Error('ANT+ channel is not open');
     }
     if (payload.length !== 8) {
       throw new Error(`ANT+ payload must be 8 bytes, got ${payload.length}`);
     }
 
-    this.emitLog('TX', 0, payload, note);
+    this.emitLog('TX', channel, payload, note);
 
-    const frame = buildAntFrame(AntMsgId.ACKNOWLEDGED_DATA, [0x00, ...payload]);
+    const frame = buildAntFrame(AntMsgId.ACKNOWLEDGED_DATA, [channel, ...payload]);
     for (let attempt = 1; attempt <= retries; attempt++) {
       const waiter = this.waitForFrame(
         (f) =>
           f.msgId === AntMsgId.CHANNEL_RESPONSE &&
-          f.payload[0] === 0x00 &&
+          f.payload[0] === channel &&
           f.payload[1] === 0x01 &&
           (f.payload[2] === AntEventCode.EVENT_TRANSFER_TX_COMPLETED ||
             f.payload[2] === AntEventCode.EVENT_TRANSFER_TX_FAILED),
@@ -234,8 +265,8 @@ export class WebUsbAntStick {
     if (this.device) {
       const dev = this.device;
       this.device = null;
-      this.channelOpen = false;
-      this.channelAssigned = false;
+      this.channels.clear();
+      this.extRxEnabled = false;
       try {
         if (dev.opened) {
           await dev.releaseInterface(0);
@@ -249,7 +280,10 @@ export class WebUsbAntStick {
 
   private async sendCommand(msgId: number, payload: number[], timeoutMs = 2000): Promise<void> {
     const waiter = this.waitForFrame(
-      (f) => f.msgId === AntMsgId.CHANNEL_RESPONSE && f.payload[1] === msgId,
+      (f) =>
+        f.msgId === AntMsgId.CHANNEL_RESPONSE &&
+        f.payload[1] === msgId &&
+        (payload.length === 0 || f.payload[0] === payload[0]),
       timeoutMs,
     );
     await this.writeRaw(buildAntFrame(msgId, payload));
@@ -332,6 +366,14 @@ export class WebUsbAntStick {
     }
 
     if (
+      frame.msgId === AntMsgId.CHANNEL_RESPONSE &&
+      frame.payload.length >= 3 &&
+      frame.payload[1] === 0x01
+    ) {
+      this.onChannelEvent?.(frame.payload[2], frame.payload[0]);
+    }
+
+    if (
       frame.msgId === AntMsgId.BROADCAST_DATA ||
       frame.msgId === AntMsgId.ACKNOWLEDGED_DATA
     ) {
@@ -354,7 +396,7 @@ export class WebUsbAntStick {
       }
 
       this.emitLog('RX', channel, pageData);
-      this.onPage?.(pageData, extended);
+      this.onPage?.(pageData, extended, channel);
     }
   }
 

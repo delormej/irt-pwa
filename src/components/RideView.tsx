@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import {
+  BikePowerTelemetry,
   DeviceType,
   IrtExtraInfo,
   RESISTANCE_MODE_LABELS,
   SERVO_LIMITS,
   TrainerTelemetry,
 } from '../ant/irtProtocol';
-import { ActiveDevice, RideSample, RideStats } from '../hooks/useAntDevice';
+import {
+  ActiveDevice,
+  DeviceConnectionState,
+  RideSample,
+  RideStats,
+} from '../hooks/useAntDevice';
 import { LiveRideChart } from './LiveRideChart';
 
 const MPS_TO_MPH = 2.23693629;
@@ -24,6 +30,10 @@ function formatElapsed(totalSeconds: number): string {
 
 interface RideViewProps {
   activeDevice: ActiveDevice | null;
+  connectionState?: DeviceConnectionState;
+  powerMeterDevice?: ActiveDevice | null;
+  powerMeterConnectionState?: DeviceConnectionState;
+  powerMeterTelemetry?: BikePowerTelemetry | null;
   busy: boolean;
   screenAwake?: boolean;
   extraInfo: IrtExtraInfo | null;
@@ -46,6 +56,10 @@ interface RideViewProps {
 
 export function RideView({
   activeDevice,
+  connectionState = 'disconnected',
+  powerMeterDevice = null,
+  powerMeterConnectionState = 'disconnected',
+  powerMeterTelemetry = null,
   busy,
   screenAwake = false,
   extraInfo,
@@ -87,6 +101,10 @@ export function RideView({
         <div className="card-header">
           <div className="row">
             <h2>Live Ride Telemetry</h2>
+            {connectionState === 'searching' && <span className="pill warn">Searching…</span>}
+            {connectionState === 'lost' && (
+              <span className="pill danger">Disconnected (No signal)</span>
+            )}
             {screenAwake && <span className="pill ok">Screen Awake</span>}
           </div>
           <div className="row">
@@ -107,13 +125,40 @@ export function RideView({
 
         <div className="ride-metrics">
           <div className="metric">
-            <div className="metric-label">Power</div>
+            <div className="metric-label">
+              {powerMeterDevice ? 'Roller Power' : 'Power'}
+            </div>
             <div className="metric-value hero">
               {telemetry.instantPowerW !== undefined ? `${telemetry.instantPowerW}` : '—'}
               <span className="unit"> W</span>
             </div>
             <div className="metric-sub">Max {rideStats.maxPowerW} W</div>
           </div>
+
+          {powerMeterDevice && (
+            <div className="metric">
+              <div className="metric-label">
+                Power Meter (ID {powerMeterDevice.deviceId || 'Any'})
+              </div>
+              <div className="metric-value hero" style={{ color: '#c084fc' }}>
+                {powerMeterTelemetry?.instantPowerW !== undefined
+                  ? `${powerMeterTelemetry.instantPowerW}`
+                  : '—'}
+                <span className="unit"> W</span>
+              </div>
+              <div className="metric-sub">
+                {powerMeterConnectionState === 'connected' &&
+                powerMeterTelemetry?.instantPowerW !== undefined &&
+                telemetry.instantPowerW !== undefined
+                  ? `Δ ${powerMeterTelemetry.instantPowerW - telemetry.instantPowerW >= 0 ? '+' : ''}${powerMeterTelemetry.instantPowerW - telemetry.instantPowerW} W vs Roller`
+                  : powerMeterConnectionState === 'searching'
+                    ? 'Searching…'
+                    : powerMeterConnectionState === 'lost'
+                      ? 'No signal'
+                      : 'Waiting for data'}
+              </div>
+            </div>
+          )}
 
           <div className="metric">
             <div className="metric-label">{avgWindow}s Avg Power</div>

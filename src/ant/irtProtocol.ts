@@ -156,6 +156,20 @@ export interface TrainerTelemetry {
   distanceRaw?: number;
 }
 
+export interface BikePowerTelemetry {
+  page: number;
+  eventCount: number;
+  instantPowerW?: number;
+  accumulatedPowerW?: number;
+  cadenceRpm?: number;
+  pedalPowerPct?: number;
+  pedalPowerRight?: boolean;
+  wheelTicks?: number;
+  crankTicks?: number;
+  periodTicks?: number;
+  accumulatedTorqueRaw?: number;
+}
+
 export function accumulateRollover8(prevRaw: number | null, nextRaw: number): number {
   if (prevRaw === null) return 0;
   return nextRaw >= prevRaw ? nextRaw - prevRaw : 256 - prevRaw + nextRaw;
@@ -341,6 +355,51 @@ export function decodeTrainerTelemetry(
     }
   }
   return {};
+}
+
+/**
+ * Decode standard ANT+ Bike Power pages (0x10 Power-Only, 0x11 Wheel Torque, 0x12 Crank Torque).
+ * Returns null for unrecognized pages.
+ */
+export function decodeBikePowerData(data: ArrayLike<number>): BikePowerTelemetry | null {
+  const page = data[0];
+  if (page === 0x10) {
+    const pedalRaw = data[2];
+    const hasPedal = pedalRaw !== 0xff;
+    const cadence = data[3];
+    return {
+      page,
+      eventCount: data[1],
+      pedalPowerPct: hasPedal ? pedalRaw & 0x7f : undefined,
+      pedalPowerRight: hasPedal ? (pedalRaw & 0x80) !== 0 : undefined,
+      cadenceRpm: cadence === 0xff ? undefined : cadence,
+      accumulatedPowerW: readU16LE(data, 4),
+      instantPowerW: readU16LE(data, 6),
+    };
+  }
+  if (page === 0x11) {
+    const cadence = data[3];
+    return {
+      page,
+      eventCount: data[1],
+      wheelTicks: data[2],
+      cadenceRpm: cadence === 0xff ? undefined : cadence,
+      periodTicks: readU16LE(data, 4),
+      accumulatedTorqueRaw: readU16LE(data, 6),
+    };
+  }
+  if (page === 0x12) {
+    const cadence = data[3];
+    return {
+      page,
+      eventCount: data[1],
+      crankTicks: data[2],
+      cadenceRpm: cadence === 0xff ? undefined : cadence,
+      periodTicks: readU16LE(data, 4),
+      accumulatedTorqueRaw: readU16LE(data, 6),
+    };
+  }
+  return null;
 }
 
 // --- Encoders ---
