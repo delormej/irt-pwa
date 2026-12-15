@@ -544,7 +544,7 @@ export function CalibrationLabView({
               checked={includeLowResCheck}
               disabled={isSessionActive}
               onChange={setIncludeLowResCheck}
-              label="Include optional servo 1450 low-resistance check (+5 steps, ~2 min)"
+              label="Include optional servo 1450 low-resistance check (+5 steps, ~1.5 min)"
             />
           </div>
         )}

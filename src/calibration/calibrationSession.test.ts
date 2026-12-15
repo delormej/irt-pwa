@@ -46,10 +46,10 @@ describe('Calibration protocols', () => {
     const all = buildAllProtocols();
     expect(all.map((p) => p.id)).toEqual([
       'full_suite',
+      'thermal_soak',
       'coastdown',
       'speed_sweep',
       'sprints',
-      'thermal_soak',
     ]);
     for (const proto of all) {
       expect(proto.steps.length).toBeGreaterThan(0);
@@ -57,14 +57,19 @@ describe('Calibration protocols', () => {
     }
   });
 
-  it('chains all 4 protocols with transitions inside full_suite', () => {
+  it('chains all 4 protocols in cold-drum order inside full_suite', () => {
     const suite = buildProtocol('full_suite');
-    // 10 coastdown + 15 speed_sweep + 9 sprints + 2 thermal + 3 transitions = 39 steps
-    expect(suite.steps).toHaveLength(39);
-    expect(suite.steps[0].id.startsWith('coastdown__')).toBe(true);
-    expect(suite.steps.some((s) => s.id.startsWith('speed_sweep__'))).toBe(true);
-    expect(suite.steps.some((s) => s.id.startsWith('sprints__'))).toBe(true);
-    expect(suite.steps.some((s) => s.id.startsWith('thermal_soak__'))).toBe(true);
+    // 2 thermal + 10 coastdown + 11 speed_sweep + 9 sprints + 3 transitions = 35 steps
+    expect(suite.steps).toHaveLength(35);
+    const thermalIdx = suite.steps.findIndex((s) => s.id.startsWith('thermal_soak__'));
+    const coastIdx = suite.steps.findIndex((s) => s.id.startsWith('coastdown__'));
+    const sweepIdx = suite.steps.findIndex((s) => s.id.startsWith('speed_sweep__'));
+    const sprintsIdx = suite.steps.findIndex((s) => s.id.startsWith('sprints__'));
+    expect(thermalIdx).toBe(0);
+    expect(thermalIdx).toBeLessThan(coastIdx);
+    expect(coastIdx).toBeLessThan(sweepIdx);
+    expect(sweepIdx).toBeLessThan(sprintsIdx);
+    expect(suite.steps.some((s) => s.id.includes('servo_900_mph_30'))).toBe(false);
   });
 
   it('defines coastdown with 3x mag-off (2000) and 2x mag-1100 spinup+coastdown pairs', () => {
@@ -90,17 +95,22 @@ describe('Calibration protocols', () => {
     }
   });
 
-  it('defines speed_sweep across 1300/1100/900 and optional 1450', () => {
+  it('defines speed_sweep across realistic 1300/1100/900 ranges and optional 1450', () => {
     const defaultSweep = buildProtocol('speed_sweep');
-    expect(defaultSweep.steps).toHaveLength(15); // 3 servo * 5 speeds
+    expect(defaultSweep.steps).toHaveLength(11); // 5 (1300) + 4 (1100) + 2 (900)
     expect(defaultSweep.steps[0].targetServo).toBe(1300);
     expect(defaultSweep.steps[0].targetSpeedMph).toBe(10);
-    expect(defaultSweep.steps[0].durationSec).toBe(20);
-    expect(defaultSweep.steps[14].targetServo).toBe(900);
-    expect(defaultSweep.steps[14].targetSpeedMph).toBe(30);
+    expect(defaultSweep.steps[0].durationSec).toBe(15);
+    expect(defaultSweep.steps[10].targetServo).toBe(900);
+    expect(defaultSweep.steps[10].targetSpeedMph).toBe(15);
+    // Unrealistic high-power combos are omitted
+    expect(defaultSweep.steps.some((s) => s.id === 'servo_1100_mph_30')).toBe(false);
+    expect(defaultSweep.steps.some((s) => s.id === 'servo_900_mph_20')).toBe(false);
+    expect(defaultSweep.steps.some((s) => s.id === 'servo_900_mph_25')).toBe(false);
+    expect(defaultSweep.steps.some((s) => s.id === 'servo_900_mph_30')).toBe(false);
 
     const withLowRes = buildProtocol('speed_sweep', { includeLowResCheck: true });
-    expect(withLowRes.steps).toHaveLength(20); // 4 servo * 5 speeds
+    expect(withLowRes.steps).toHaveLength(16); // +5 (1450: 10..30 mph)
     expect(withLowRes.steps[0].targetServo).toBe(1450);
   });
 

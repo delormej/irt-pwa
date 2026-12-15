@@ -121,11 +121,15 @@ function buildCoastdownProtocol(): CalibrationProtocol {
 
 function buildSpeedSweepProtocol(config?: CalibrationProtocolConfig): CalibrationProtocol {
   const includeLowResCheck = config?.includeLowResCheck ?? false;
-  const servoPositions = includeLowResCheck ? [1450, 1300, 1100, 900] : [1300, 1100, 900];
-  const speedsMph = [10, 15, 20, 25, 30];
+  const sweepPlan: Array<{ servo: number; speedsMph: number[] }> = [
+    ...(includeLowResCheck ? [{ servo: 1450, speedsMph: [10, 15, 20, 25, 30] }] : []),
+    { servo: 1300, speedsMph: [10, 15, 20, 25, 30] },
+    { servo: 1100, speedsMph: [10, 15, 20, 25] },
+    { servo: 900, speedsMph: [10, 15] },
+  ];
   const steps: CalibrationStep[] = [];
 
-  for (const servo of servoPositions) {
+  for (const { servo, speedsMph } of sweepPlan) {
     for (const speed of speedsMph) {
       steps.push({
         id: `servo_${servo}_mph_${speed}`,
@@ -135,17 +139,21 @@ function buildSpeedSweepProtocol(config?: CalibrationProtocolConfig): Calibratio
         targetServo: servo,
         targetSpeedMph: speed,
         speedToleranceMph: 1.5,
-        durationSec: 20,
+        durationSec: 15,
       });
     }
   }
+
+  const rangeSummary = sweepPlan
+    .map(({ servo, speedsMph }) => `${servo} (${speedsMph[0]}–${speedsMph[speedsMph.length - 1]} mph)`)
+    .join(', ');
 
   return {
     id: 'speed_sweep',
     name: 'Speed Sweep (Eddy Curve & LUT)',
     shortName: 'Speed Sweep',
-    estimatedMinutes: includeLowResCheck ? 9 : 7,
-    description: `20 s steady holds at 10, 15, 20, 25, and 30 mph across servo ${servoPositions.join(', ')}.`,
+    estimatedMinutes: includeLowResCheck ? 5 : 4,
+    description: `15 s steady holds across realistic speed ranges: ${rangeSummary}.`,
     purpose:
       'Measures peak eddy speed v_pk, high-speed rollover exponent α, and 1D magnet engagement LUT A(x).',
     steps,
@@ -252,6 +260,17 @@ function buildFullSuiteProtocol(config?: CalibrationProtocolConfig): Calibration
   const thermal = buildThermalSoakProtocol(config);
 
   const steps: CalibrationStep[] = [
+    ...thermal.steps.map((s) => ({ ...s, id: `thermal_soak__${s.id}` })),
+    {
+      id: 'transition__to_coastdown',
+      phase: 'rest',
+      title: 'Transition · Easy Spin (15 s)',
+      instruction: 'EASY SPIN — COASTDOWNS NEXT',
+      targetServo: SERVO_LIMITS.PARKED_OFF,
+      targetSpeedMph: 12,
+      speedToleranceMph: 4,
+      durationSec: 15,
+    },
     ...coast.steps.map((s) => ({ ...s, id: `coastdown__${s.id}` })),
     {
       id: 'transition__to_speed_sweep',
@@ -275,24 +294,13 @@ function buildFullSuiteProtocol(config?: CalibrationProtocolConfig): Calibration
       durationSec: 20,
     },
     ...sprints.steps.map((s) => ({ ...s, id: `sprints__${s.id}` })),
-    {
-      id: 'transition__to_thermal',
-      phase: 'rest',
-      title: 'Transition · Easy Spin (30 s)',
-      instruction: 'EASY SPIN — THERMAL SOAK NEXT',
-      targetServo: SERVO_LIMITS.PARKED_OFF,
-      targetSpeedMph: 12,
-      speedToleranceMph: 4,
-      durationSec: 30,
-    },
-    ...thermal.steps.map((s) => ({ ...s, id: `thermal_soak__${s.id}` })),
   ];
 
   const estimatedMinutes =
+    thermal.estimatedMinutes +
     coast.estimatedMinutes +
     sweep.estimatedMinutes +
     sprints.estimatedMinutes +
-    thermal.estimatedMinutes +
     1;
 
   return {
@@ -301,7 +309,7 @@ function buildFullSuiteProtocol(config?: CalibrationProtocolConfig): Calibration
     shortName: 'Full Suite',
     estimatedMinutes,
     description:
-      'Runs Coastdowns → Speed Sweep → Sprints & Stops → Thermal Soak automatically in one continuous ride and exports a single labeled CSV.',
+      'Runs Thermal Soak (cold drum) → Coastdowns → Speed Sweep → Sprints & Stops automatically in one continuous ride and exports a single labeled CSV.',
     purpose:
       'Collects all 4 calibration datasets hands-free with automatic servo control, transitions, and voice prompts.',
     steps,
@@ -328,10 +336,10 @@ export function buildProtocol(
 
 export const CALIBRATION_PROTOCOL_IDS: CalibrationProtocolId[] = [
   'full_suite',
+  'thermal_soak',
   'coastdown',
   'speed_sweep',
   'sprints',
-  'thermal_soak',
 ];
 
 export function buildAllProtocols(config?: CalibrationProtocolConfig): CalibrationProtocol[] {
