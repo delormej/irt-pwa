@@ -7,7 +7,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
   version?: string;
 };
-const appVersion = pkg.version ?? '0.0.0';
+const baseVersion = pkg.version ?? '0.0.0';
 
 function getGitSha(): string {
   try {
@@ -19,7 +19,21 @@ function getGitSha(): string {
   }
 }
 
+function getGitCommitCount(): string | null {
+  try {
+    const count = execSync('git rev-list --count HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim();
+    return /^\d+$/.test(count) ? count : null;
+  } catch {
+    return null;
+  }
+}
+
 const gitSha = getGitSha();
+const commitCount = getGitCommitCount();
+const [major = '0', minor = '0'] = baseVersion.split('.');
+const appVersion = commitCount ? `${major}.${minor}.${commitCount}` : baseVersion;
 
 /**
  * Local dev proxy for downloading GitHub Release .zip assets from delormej/irt.
@@ -72,7 +86,13 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['icon.svg'],
+      includeAssets: [
+        'favicon-32x32.png',
+        'apple-touch-icon.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-512x512.png',
+      ],
       manifest: {
         name: 'Inside Ride ANT+ Bench',
         short_name: 'IRT Bench',
@@ -83,10 +103,22 @@ export default defineConfig({
         orientation: 'any',
         icons: [
           {
-            src: 'icon.svg',
-            sizes: 'any',
-            type: 'image/svg+xml',
-            purpose: 'any maskable',
+            src: 'pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: 'pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: 'pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
           },
         ],
       },
