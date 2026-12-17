@@ -29,6 +29,12 @@ import {
   flashNordicLegacyDfu,
   isWebBluetoothSupported,
 } from './dfu/nordicLegacyDfu';
+import {
+  convertWeightInput,
+  formatWeightFromKg,
+  parseWeightToKg,
+  WeightUnit,
+} from './ant/weightUnits';
 import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
 import { SettingsReferenceCard } from './components/SettingsReferenceCard';
@@ -123,6 +129,17 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function getInitialWeightUnit(): WeightUnit {
+  if (typeof window === 'undefined') return 'kg';
+  try {
+    const saved = window.localStorage.getItem('irt-weight-unit');
+    if (saved === 'kg' || saved === 'lbs') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'kg';
+}
+
 export function App() {
   const ant = useAntDevice();
   const [activeTab, setActiveTab] = useState<NavTab>('bench');
@@ -161,9 +178,8 @@ export function App() {
   const [gradeInput, setGradeInput] = useState('3.0');
 
   // Legacy calibration form fields
-  const [crrSlope, setCrrSlope] = useState('');
-  const [crrIntercept, setCrrIntercept] = useState('');
-  const [weightKg, setWeightKg] = useState('');
+  const [weightUnit, setWeightUnit] = useState<WeightUnit>(getInitialWeightUnit);
+  const [weightInput, setWeightInput] = useState('');
   const [wheelMm, setWheelMm] = useState('');
   const [servoOffset, setServoOffset] = useState('');
   const [dragVal, setDragVal] = useState('');
@@ -173,12 +189,14 @@ export function App() {
   const [persistSettings, setPersistSettings] = useState(true);
 
   // FE-C user config & power meter pairing (0xF3) fields
-  const [fecBikeWeight, setFecBikeWeight] = useState('9.0');
+  const [fecBikeWeightInput, setFecBikeWeightInput] = useState(() =>
+    formatWeightFromKg(9.0, getInitialWeightUnit()),
+  );
   const [pmMode, setPmMode] = useState<'auto' | 'specific' | 'disabled'>('disabled');
   const [pmIdInput, setPmIdInput] = useState('0');
-  const [pmAdjustSec, setPmAdjustSec] = useState('5');
-  const [pmAverageSec, setPmAverageSec] = useState('5');
-  const [pmSmoothing, setPmSmoothing] = useState('0');
+  const [pmAdjustSec, setPmAdjustSec] = useState('3');
+  const [pmAverageSec, setPmAverageSec] = useState('3');
+  const [pmSmoothing, setPmSmoothing] = useState('4');
   const [pmMinSpeed, setPmMinSpeed] = useState('0');
 
   // Log filter
@@ -295,18 +313,30 @@ export function App() {
     }
   };
 
+  const handleWeightUnitChange = (nextUnit: WeightUnit) => {
+    if (nextUnit === weightUnit) return;
+    setWeightInput((prev) => convertWeightInput(prev, weightUnit, nextUnit));
+    setFecBikeWeightInput((prev) => convertWeightInput(prev, weightUnit, nextUnit));
+    setWeightUnit(nextUnit);
+    try {
+      window.localStorage.setItem('irt-weight-unit', nextUnit);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   // Sync calibration inputs when device responds
   useEffect(() => {
-    if (ant.legacyCal.crrSlope !== undefined) setCrrSlope(String(ant.legacyCal.crrSlope));
-    if (ant.legacyCal.crrIntercept !== undefined) setCrrIntercept(String(ant.legacyCal.crrIntercept));
-    if (ant.legacyCal.totalWeightKg !== undefined) setWeightKg(ant.legacyCal.totalWeightKg.toFixed(2));
+    if (ant.legacyCal.totalWeightKg !== undefined) {
+      setWeightInput(formatWeightFromKg(ant.legacyCal.totalWeightKg, weightUnit));
+    }
     if (ant.legacyCal.wheelSizeMm !== undefined) setWheelMm(String(ant.legacyCal.wheelSizeMm));
     if (ant.legacyCal.servoOffset !== undefined) setServoOffset(String(ant.legacyCal.servoOffset));
     if (ant.legacyCal.drag !== undefined) setDragVal(String(Number(ant.legacyCal.drag.toFixed(6))));
     if (ant.legacyCal.rr !== undefined) setRrVal(String(Number(ant.legacyCal.rr.toFixed(6))));
     if (ant.legacyCal.gapOffset !== undefined) setGapOffset(ant.legacyCal.gapOffset.toFixed(2));
     if (ant.legacyCal.settingsFlags !== undefined) setSettingsFlags(ant.legacyCal.settingsFlags);
-  }, [ant.legacyCal]);
+  }, [ant.legacyCal, weightUnit]);
 
   useEffect(() => {
     if (ant.fecSettings) {
@@ -319,10 +349,10 @@ export function App() {
 
   useEffect(() => {
     if (ant.fecUserConfig) {
-      setWeightKg(ant.fecUserConfig.userWeightKg.toFixed(2));
-      setFecBikeWeight(ant.fecUserConfig.bikeWeightKg.toFixed(2));
+      setWeightInput(formatWeightFromKg(ant.fecUserConfig.userWeightKg, weightUnit));
+      setFecBikeWeightInput(formatWeightFromKg(ant.fecUserConfig.bikeWeightKg, weightUnit));
     }
-  }, [ant.fecUserConfig]);
+  }, [ant.fecUserConfig, weightUnit]);
 
   useEffect(() => {
     if (ant.fecPowerAdjust) {
@@ -1450,63 +1480,51 @@ export function App() {
                       <fieldset
                         className="md-field-group"
                         disabled={
-                          !ant.activeDevice || ant.busy || ant.legacyCal.crrSlope === undefined
-                        }
-                      >
-                        <label className="md-field-label">
-                          Crr Calibration (Subpage 16 — Slope / Intercept)
-                        </label>
-                        <div className="md-field-row">
-                          <input
-                            type="number"
-                            className="md-input md-input-flex"
-                            placeholder="Slope"
-                            value={crrSlope}
-                            onChange={(e) => setCrrSlope(e.target.value)}
-                          />
-                          <input
-                            type="number"
-                            className="md-input md-input-flex"
-                            placeholder="Intercept"
-                            value={crrIntercept}
-                            onChange={(e) => setCrrIntercept(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            onClick={() =>
-                              void ant.writeLegacyCrr(Number(crrSlope), Number(crrIntercept))
-                            }
-                            disabled={!crrSlope || !crrIntercept}
-                          >
-                            Write
-                          </button>
-                        </div>
-                      </fieldset>
-
-                      <fieldset
-                        className="md-field-group"
-                        disabled={
                           !ant.activeDevice ||
                           ant.busy ||
                           ant.legacyCal.totalWeightKg === undefined
                         }
                       >
-                        <label className="md-field-label">Total Weight kg (Subpage 18)</label>
+                        <div className="md-row" style={{ justifyContent: 'space-between' }}>
+                          <label className="md-field-label">
+                            Total Weight {weightUnit} (Subpage 18)
+                          </label>
+                          <div className="md-row" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className={`md-filter-chip ${weightUnit === 'kg' ? 'selected' : ''}`}
+                              style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                              onClick={() => handleWeightUnitChange('kg')}
+                            >
+                              kg
+                            </button>
+                            <button
+                              type="button"
+                              className={`md-filter-chip ${weightUnit === 'lbs' ? 'selected' : ''}`}
+                              style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                              onClick={() => handleWeightUnitChange('lbs')}
+                            >
+                              lbs
+                            </button>
+                          </div>
+                        </div>
                         <div className="md-field-row">
                           <input
                             type="number"
                             className="md-input md-input-flex"
-                            step="0.01"
-                            placeholder="e.g. 85.00"
-                            value={weightKg}
-                            onChange={(e) => setWeightKg(e.target.value)}
+                            step={weightUnit === 'lbs' ? '0.1' : '0.01'}
+                            placeholder={weightUnit === 'lbs' ? 'e.g. 187.4' : 'e.g. 85.00'}
+                            value={weightInput}
+                            onChange={(e) => setWeightInput(e.target.value)}
                           />
                           <button
                             type="button"
                             className="md-btn md-btn-tonal sm"
-                            onClick={() => void ant.writeLegacyWeight(Number(weightKg))}
-                            disabled={!weightKg}
+                            onClick={() => {
+                              const kg = parseWeightToKg(weightInput, weightUnit);
+                              if (kg !== undefined) void ant.writeLegacyWeight(kg);
+                            }}
+                            disabled={parseWeightToKg(weightInput, weightUnit) === undefined}
                           >
                             Write
                           </button>
@@ -1751,32 +1769,52 @@ export function App() {
                       className="md-field-group"
                       disabled={!ant.activeDevice || ant.busy || ant.fecUserConfig === null}
                     >
-                      <label className="md-field-label">
-                        FE-C User Config (Page 0x37)
-                        {ant.fecUserConfig === null ? ' — Select Read All' : ''}
-                      </label>
+                      <div className="md-row" style={{ justifyContent: 'space-between' }}>
+                        <label className="md-field-label">
+                          FE-C User Config (Page 0x37)
+                          {ant.fecUserConfig === null ? ' — Select Read All' : ''}
+                        </label>
+                        <div className="md-row" style={{ gap: 4 }}>
+                          <button
+                            type="button"
+                            className={`md-filter-chip ${weightUnit === 'kg' ? 'selected' : ''}`}
+                            style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                            onClick={() => handleWeightUnitChange('kg')}
+                          >
+                            kg
+                          </button>
+                          <button
+                            type="button"
+                            className={`md-filter-chip ${weightUnit === 'lbs' ? 'selected' : ''}`}
+                            style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                            onClick={() => handleWeightUnitChange('lbs')}
+                          >
+                            lbs
+                          </button>
+                        </div>
+                      </div>
                       <div className="md-row" style={{ alignItems: 'flex-end' }}>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Rider (kg)</span>
+                          <span className="md-field-label">Rider ({weightUnit})</span>
                           <input
                             type="number"
                             className="md-input"
                             step="0.1"
-                            placeholder="Rider kg"
-                            value={weightKg}
-                            onChange={(e) => setWeightKg(e.target.value)}
+                            placeholder={`Rider ${weightUnit}`}
+                            value={weightInput}
+                            onChange={(e) => setWeightInput(e.target.value)}
                             style={{ width: 112 }}
                           />
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Bike (kg)</span>
+                          <span className="md-field-label">Bike ({weightUnit})</span>
                           <input
                             type="number"
                             className="md-input"
                             step="0.1"
-                            placeholder="Bike kg"
-                            value={fecBikeWeight}
-                            onChange={(e) => setFecBikeWeight(e.target.value)}
+                            placeholder={`Bike ${weightUnit}`}
+                            value={fecBikeWeightInput}
+                            onChange={(e) => setFecBikeWeightInput(e.target.value)}
                             style={{ width: 112 }}
                           />
                         </div>
@@ -1785,8 +1823,8 @@ export function App() {
                           className="md-btn md-btn-filled sm"
                           onClick={() =>
                             void ant.writeFecUserConfig({
-                              userWeightKg: weightKg ? Number(weightKg) : undefined,
-                              bikeWeightKg: fecBikeWeight ? Number(fecBikeWeight) : undefined,
+                              userWeightKg: parseWeightToKg(weightInput, weightUnit),
+                              bikeWeightKg: parseWeightToKg(fecBikeWeightInput, weightUnit),
                             })
                           }
                         >
@@ -1862,27 +1900,37 @@ export function App() {
                           />
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Average (s)</span>
+                          <span className="md-field-label">Average (1–4 s)</span>
                           <input
                             type="number"
                             className="md-input"
-                            min={0}
-                            max={126}
+                            min={1}
+                            max={4}
+                            step={1}
                             value={pmAverageSec}
                             onChange={(e) => setPmAverageSec(e.target.value)}
-                            style={{ width: 92 }}
+                            onBlur={() => {
+                              const n = Math.round(Number(pmAverageSec));
+                              setPmAverageSec(String(Number.isFinite(n) ? Math.min(4, Math.max(1, n)) : 3));
+                            }}
+                            style={{ width: 108 }}
                           />
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Smoothing</span>
+                          <span className="md-field-label">Smoothing (0–20)</span>
                           <input
                             type="number"
                             className="md-input"
                             min={0}
-                            max={255}
+                            max={20}
+                            step={1}
                             value={pmSmoothing}
                             onChange={(e) => setPmSmoothing(e.target.value)}
-                            style={{ width: 92 }}
+                            onBlur={() => {
+                              const n = Math.round(Number(pmSmoothing));
+                              setPmSmoothing(String(Number.isFinite(n) ? Math.min(20, Math.max(0, n)) : 4));
+                            }}
+                            style={{ width: 112 }}
                           />
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
@@ -1907,11 +1955,22 @@ export function App() {
                                 : pmMode === 'disabled'
                                   ? 0xffff
                                   : Number(pmIdInput) || 0;
+                            const avgClamped = Math.min(
+                              4,
+                              Math.max(1, Math.round(Number(pmAverageSec) || 3)),
+                            );
+                            const smoothRaw = Number(pmSmoothing);
+                            const smoothClamped = Math.min(
+                              20,
+                              Math.max(0, Math.round(Number.isFinite(smoothRaw) ? smoothRaw : 4)),
+                            );
+                            setPmAverageSec(String(avgClamped));
+                            setPmSmoothing(String(smoothClamped));
                             void ant.writeFecPowerAdjust({
                               powerMeterId: resolvedId,
                               adjustSeconds: Number(pmAdjustSec) || 0,
-                              averageSeconds: Number(pmAverageSec) || 0,
-                              servoSmoothingSteps: Number(pmSmoothing) || 0,
+                              averageSeconds: avgClamped,
+                              servoSmoothingSteps: smoothClamped,
                               minAdjustSpeedMps: Number(pmMinSpeed) || 0,
                               persist: persistSettings,
                             });
