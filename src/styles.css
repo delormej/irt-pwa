@@ -1768,3 +1768,60 @@ fieldset.md-field-group:disabled {
   font-size: 0.78rem;
   opacity: 0.8;
 }
+
+/* ==========================================================================
+   M3 Data / Reference Tables
+   ========================================================================== */
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.md-table th {
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant);
+  background: var(--md-sys-color-surface-container-high);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  white-space: nowrap;
+}
+
+.md-table td {
+  padding: 10px 12px;
+  vertical-align: top;
+  color: var(--md-sys-color-on-surface);
+  border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.md-table tbody tr:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 4%, transparent);
+}
+
+.md-table .md-mono {
+  font-family: var(--md-ref-typeface-mono);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.md-table-sub {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
