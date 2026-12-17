@@ -14,6 +14,7 @@ import { formatHex } from './framer';
 import {
   AntPage,
   BatteryStatus,
+  BootDiagnostics,
   DeviceType,
   FecIrtSettings,
   FecPowerAdjustSettings,
@@ -23,6 +24,7 @@ import {
   ProductInfo,
   decodeBatteryStatus,
   decodeBikePowerData,
+  decodeBootDiagnostics,
   decodeFecIrtSettings,
   decodeFecPowerAdjust,
   decodeFecUserConfig,
@@ -31,6 +33,7 @@ import {
   decodeManufacturerInfo,
   decodeProductInfo,
   decodeTrainerTelemetry,
+  detectMidSessionReboot,
 } from './irtProtocol';
 import { PacketLogEntry } from './webusbAnt';
 
@@ -52,6 +55,7 @@ export interface SessionMetadata {
   fecUserConfig: FecUserConfig | null;
   fecPowerAdjust: FecPowerAdjustSettings | null;
   legacyCal: LegacyCalibrationState;
+  bootDiagnostics?: BootDiagnostics | null;
 }
 
 export interface SessionStartRecord {
@@ -68,6 +72,7 @@ export interface SessionStartRecord {
   fecUserConfig?: FecUserConfig;
   fecPowerAdjust?: FecPowerAdjustSettings;
   legacyCal?: LegacyCalibrationState;
+  bootDiagnostics?: BootDiagnostics;
 }
 
 export interface SessionMetaRecord {
@@ -84,6 +89,7 @@ export interface SessionMetaRecord {
   fecUserConfig?: FecUserConfig;
   fecPowerAdjust?: FecPowerAdjustSettings;
   legacyCal?: LegacyCalibrationState;
+  bootDiagnostics?: BootDiagnostics;
 }
 
 export interface PacketLogRecord {
@@ -217,6 +223,9 @@ export function decodeAntPacketForLog(
     if (page === AntPage.IRT_POWER_ADJUST) {
       return stripUndefined(decodeFecPowerAdjust(data) as unknown as Record<string, unknown>);
     }
+    if (page === AntPage.IRT_DIAGNOSTICS && source !== 'power_meter') {
+      return stripUndefined(decodeBootDiagnostics(data) as unknown as Record<string, unknown>);
+    }
     if (page === AntPage.GET_SET_PARAM) {
       const cal = decodeLegacyGetSetSubpage(data);
       if (Object.keys(cal).length > 0) {
@@ -248,6 +257,7 @@ function packOptionalMeta(meta: SessionMetadata) {
     ...(meta.fecUserConfig ? { fecUserConfig: meta.fecUserConfig } : {}),
     ...(meta.fecPowerAdjust ? { fecPowerAdjust: meta.fecPowerAdjust } : {}),
     ...(Object.keys(meta.legacyCal).length > 0 ? { legacyCal: meta.legacyCal } : {}),
+    ...(meta.bootDiagnostics ? { bootDiagnostics: meta.bootDiagnostics } : {}),
   };
 }
 
@@ -338,6 +348,7 @@ export class AntSessionRecorder {
   private writable: WritableFileLike | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private lastWriteError: string | null = null;
+  private lastBootDiag: BootDiagnostics | null = null;
 
   get isRecording(): boolean {
     return this.active;
@@ -417,6 +428,7 @@ export class AntSessionRecorder {
     this.writable = writable;
     this.writeQueue = Promise.resolve();
     this.lastWriteError = null;
+    this.lastBootDiag = meta.bootDiagnostics ?? null;
 
     this.enqueueLine(JSON.stringify(buildSessionStartRecord(meta, nowMs)));
     return true;
@@ -431,6 +443,35 @@ export class AntSessionRecorder {
     if (!this.active) return;
     this.packetCount += 1;
     this.enqueueLine(JSON.stringify(buildPacketLogRecord(entry, this.startedMs, ctx)));
+
+    if (
+      ctx.source === 'trainer' &&
+      entry.direction === 'RX' &&
+      entry.page === AntPage.IRT_DIAGNOSTICS &&
+      entry.data.length >= 8 &&
+      entry.data[0] === AntPage.IRT_DIAGNOSTICS
+    ) {
+      const next = decodeBootDiagnostics(entry.data);
+      const reboot = detectMidSessionReboot(this.lastBootDiag, next);
+      if (reboot.rebooted && this.lastBootDiag) {
+        this.recordMarker(
+          'device_reboot',
+          {
+            detectionReason: reboot.reason,
+            prevBootCount: this.lastBootDiag.bootCount,
+            bootCount: next.bootCount,
+            resetReasonMask: next.resetReasonMask,
+            resetReasons: next.resetReasons,
+            lastErrorCode: next.lastErrorCode,
+            lastLine: next.lastLine,
+            prevUptimeS: this.lastBootDiag.uptimeS,
+            uptimeS: next.uptimeS,
+          },
+          entry.timestampMs,
+        );
+      }
+      this.lastBootDiag = next;
+    }
   }
 
   recordMarker(label: string, details?: Record<string, unknown>, nowMs = Date.now()): void {
@@ -458,6 +499,7 @@ export class AntSessionRecorder {
     const endRec = buildSessionEndRecord(nowMs, this.startedMs, this.packetCount);
     this.enqueueLine(JSON.stringify(endRec));
     this.active = false;
+    this.lastBootDiag = null;
 
     const filename = this.filename;
     const mode = this.mode;

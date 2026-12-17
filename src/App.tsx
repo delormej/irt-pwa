@@ -31,6 +31,7 @@ import {
 } from './dfu/nordicLegacyDfu';
 import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
+import { SettingsReferenceCard } from './components/SettingsReferenceCard';
 import {
   BikeIcon,
   BluetoothIcon,
@@ -468,6 +469,7 @@ export function App() {
           entry.page === AntPage.IRT_EXTRA_INFO_LEGACY ||
           entry.page === AntPage.GET_SET_PARAM ||
           entry.page === AntPage.IRT_SETTINGS ||
+          entry.page === AntPage.IRT_DIAGNOSTICS ||
           entry.page === AntPage.PRODUCT_INFO ||
           entry.page === AntPage.MANUFACTURER_INFO ||
           entry.page === AntPage.BATTERY_STATUS)
@@ -624,6 +626,37 @@ export function App() {
                 {devicePillStatus}
               </span>
             )}
+
+            {ant.activeDevice &&
+              ant.bootDiagnostics &&
+              (ant.rebootDetectedInSession ||
+                ant.bootDiagnostics.bootCount > 1 ||
+                ant.bootDiagnostics.hasErrorReset) && (
+                <span
+                  className={`md-chip ${
+                    ant.bootDiagnostics.hasErrorReset || ant.rebootDetectedInSession
+                      ? 'danger'
+                      : 'warn'
+                  }`}
+                  title={`Boot #${ant.bootDiagnostics.bootCount} · Reason: ${ant.bootDiagnostics.resetReasons.join('+')} (0x${ant.bootDiagnostics.resetReasonMask
+                    .toString(16)
+                    .padStart(2, '0')}) · Error: 0x${ant.bootDiagnostics.lastErrorCode
+                    .toString(16)
+                    .padStart(4, '0')} @ line ${ant.bootDiagnostics.lastLine} · Uptime: ${
+                    ant.bootDiagnostics.uptimeSaturated
+                      ? '≥255s'
+                      : `${ant.bootDiagnostics.uptimeS}s`
+                  }`}
+                >
+                  <WarningIcon size={15} />
+                  {ant.rebootDetectedInSession
+                    ? 'Rebooted'
+                    : `Boot #${ant.bootDiagnostics.bootCount}`}
+                  {ant.bootDiagnostics.hasErrorReset
+                    ? ` · Err 0x${ant.bootDiagnostics.lastErrorCode.toString(16).toUpperCase()}`
+                    : ''}
+                </span>
+              )}
 
             {ant.powerMeterDevice && (
               <span className={`md-chip ${pmPillClass}`}>
@@ -1379,6 +1412,28 @@ export function App() {
                         : '—'}
                     </div>
                   </div>
+                  {isFec && (
+                    <div className="md-metric">
+                      <div className="md-metric-label">Boot / Diag</div>
+                      <div className="md-metric-value">
+                        {ant.bootDiagnostics
+                          ? `#${ant.bootDiagnostics.bootCount} · ${ant.bootDiagnostics.resetReasons.join('+')} · ${
+                              ant.bootDiagnostics.uptimeSaturated
+                                ? '≥255s'
+                                : `${ant.bootDiagnostics.uptimeS}s`
+                            }${
+                              ant.bootDiagnostics.lastErrorCode !== 0 ||
+                              ant.bootDiagnostics.lastLine !== 0
+                                ? ` · 0x${ant.bootDiagnostics.lastErrorCode
+                                    .toString(16)
+                                    .toUpperCase()
+                                    .padStart(4, '0')}:${ant.bootDiagnostics.lastLine}`
+                                : ''
+                            }`
+                          : '—'}
+                      </div>
+                    </div>
+                  )}
                   {!isFec && (
                     <div className="md-metric">
                       <div className="md-metric-label">Last Error</div>
@@ -1869,6 +1924,8 @@ export function App() {
                   </div>
                 )}
               </section>
+
+              <SettingsReferenceCard />
 
               {/* 4. Firmware Update (BLE DFU — Bootloader v1.3+) */}
               <section className="md-card md-span-2">

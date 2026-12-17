@@ -8,16 +8,20 @@ import {
 } from './settingsBackup';
 import {
   AntPage,
+  BootResetReasonBit,
   DeviceType,
   LegacySubpage,
   SettingsBit,
   accumulateRollover8,
   decodeBatteryStatus,
+  decodeBootDiagnostics,
+  decodeBootResetReasons,
   decodeFecIrtSettings,
   decodeIrtExtraInfo,
   decodeLegacyGetSetSubpage,
   decodeProductInfo,
   decodeTrainerTelemetry,
+  detectMidSessionReboot,
   encodeBasicResistance,
   encodeBlinkLed,
   encodeFecWriteIrtSettings,
@@ -293,5 +297,100 @@ describe('parseExtendedRxDevice', () => {
     expect(
       parseExtendedRxDevice(new Uint8Array([...baseHeader, 0x40, 0x20, 0xca, 0x80, 0x00])),
     ).toBeUndefined();
+  });
+});
+
+describe('Page 0xF4 Boot Diagnostics decoder & reboot detector', () => {
+  it('decodes Shared Golden Test Vector 1 (clean cold boot POR, 12s uptime)', () => {
+    const diag = decodeBootDiagnostics([0xf4, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c]);
+    expect(diag).toEqual({
+      bootCount: 1,
+      resetReasonMask: 0x00,
+      resetReasons: ['POR'],
+      hasErrorReset: false,
+      lastErrorCode: 0,
+      lastLine: 0,
+      uptimeS: 12,
+      uptimeSaturated: false,
+    });
+  });
+
+  it('decodes Shared Golden Test Vector 2 (app_error_handler 0x0007 @ line 502 + SREQ)', () => {
+    const diag = decodeBootDiagnostics([0xf4, 0x02, 0x84, 0x07, 0x00, 0xf6, 0x01, 0x00]);
+    expect(diag).toEqual({
+      bootCount: 2,
+      resetReasonMask: 0x84,
+      resetReasons: ['SREQ', 'APP_ERROR'],
+      hasErrorReset: true,
+      lastErrorCode: 7,
+      lastLine: 502,
+      uptimeS: 0,
+      uptimeSaturated: false,
+    });
+  });
+
+  it('decodes Shared Golden Test Vector 3 (DEAD_BEEF @ line 141, saturated boot 255 & uptime 255)', () => {
+    const diag = decodeBootDiagnostics([0xf4, 0xff, 0x8c, 0xef, 0xbe, 0x8d, 0x00, 0xff]);
+    expect(diag).toEqual({
+      bootCount: 255,
+      resetReasonMask: 0x8c,
+      resetReasons: ['SREQ', 'LOCKUP', 'APP_ERROR'],
+      hasErrorReset: true,
+      lastErrorCode: 0xbeef,
+      lastLine: 141,
+      uptimeS: 255,
+      uptimeSaturated: true,
+    });
+  });
+
+  it('throws on non-0xF4 page byte', () => {
+    expect(() =>
+      decodeBootDiagnostics([0xf1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ).toThrow();
+    expect(AntPage.IRT_DIAGNOSTICS).toBe(0xf4);
+  });
+
+  it('decodes boot reset reason bitmasks (0x00, single bits, 0xFF)', () => {
+    expect(decodeBootResetReasons(0x00)).toEqual(['POR']);
+    expect(decodeBootResetReasons(BootResetReasonBit.RESETPIN)).toEqual(['PIN']);
+    expect(decodeBootResetReasons(BootResetReasonBit.DOG)).toEqual(['WDT']);
+    expect(decodeBootResetReasons(BootResetReasonBit.SREQ)).toEqual(['SREQ']);
+    expect(decodeBootResetReasons(BootResetReasonBit.LOCKUP)).toEqual(['LOCKUP']);
+    expect(decodeBootResetReasons(BootResetReasonBit.OFF)).toEqual(['OFF']);
+    expect(decodeBootResetReasons(BootResetReasonBit.LPCOMP)).toEqual(['LPCOMP']);
+    expect(decodeBootResetReasons(BootResetReasonBit.DIF)).toEqual(['DIF']);
+    expect(decodeBootResetReasons(BootResetReasonBit.APP_ERROR)).toEqual(['APP_ERROR']);
+    expect(decodeBootResetReasons(0xff)).toEqual([
+      'PIN',
+      'WDT',
+      'SREQ',
+      'LOCKUP',
+      'OFF',
+      'LPCOMP',
+      'DIF',
+      'APP_ERROR',
+    ]);
+  });
+
+  it('detects mid-session reboots on bootCount jump and >=5s uptime drop, ignoring normal ticks and 1s jitter', () => {
+    const mk = (bootCount: number, uptimeS: number) =>
+      decodeBootDiagnostics([0xf4, bootCount, 0x00, 0x00, 0x00, 0x00, 0x00, uptimeS]);
+
+    expect(detectMidSessionReboot(null, mk(1, 12))).toEqual({ rebooted: false });
+    expect(detectMidSessionReboot(mk(1, 12), mk(1, 45))).toEqual({ rebooted: false });
+    expect(detectMidSessionReboot(mk(1, 45), mk(2, 0))).toEqual({
+      rebooted: true,
+      reason: 'boot_count_jump',
+    });
+    expect(detectMidSessionReboot(mk(1, 200), mk(1, 2))).toEqual({
+      rebooted: true,
+      reason: 'uptime_drop',
+    });
+    expect(detectMidSessionReboot(mk(255, 255), mk(255, 1))).toEqual({
+      rebooted: true,
+      reason: 'uptime_drop',
+    });
+    // Small 1s jitter should not trigger a false reboot
+    expect(detectMidSessionReboot(mk(1, 10), mk(1, 9))).toEqual({ rebooted: false });
   });
 });

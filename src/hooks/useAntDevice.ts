@@ -12,6 +12,7 @@ import {
   AntPage,
   BatteryStatus,
   BikePowerTelemetry,
+  BootDiagnostics,
   ChannelPeriod,
   DeviceType,
   FecIrtSettings,
@@ -26,6 +27,7 @@ import {
   accumulateRollover8,
   decodeBatteryStatus,
   decodeBikePowerData,
+  decodeBootDiagnostics,
   decodeFecIrtSettings,
   decodeFecPowerAdjust,
   decodeFecUserConfig,
@@ -34,6 +36,7 @@ import {
   decodeManufacturerInfo,
   decodeProductInfo,
   decodeTrainerTelemetry,
+  detectMidSessionReboot,
   encodeBasicResistance,
   encodeBlinkLed,
   encodeFecWriteIrtSettings,
@@ -184,6 +187,8 @@ export function useAntDevice() {
   const [fecSettings, setFecSettings] = useState<FecIrtSettings | null>(null);
   const [fecUserConfig, setFecUserConfig] = useState<FecUserConfig | null>(null);
   const [fecPowerAdjust, setFecPowerAdjust] = useState<FecPowerAdjustSettings | null>(null);
+  const [bootDiagnostics, setBootDiagnostics] = useState<BootDiagnostics | null>(null);
+  const [rebootDetectedInSession, setRebootDetectedInSession] = useState(false);
   const [packetLogs, setPacketLogs] = useState<PacketLogEntry[]>([]);
   const [logPaused, setLogPaused] = useState(false);
 
@@ -195,6 +200,7 @@ export function useAntDevice() {
   const fecSettingsRef = useRef<FecIrtSettings | null>(null);
   const fecUserConfigRef = useRef<FecUserConfig | null>(null);
   const fecPowerAdjustRef = useRef<FecPowerAdjustSettings | null>(null);
+  const bootDiagnosticsRef = useRef<BootDiagnostics | null>(null);
 
   const getSessionMetadata = useCallback(
     (): SessionMetadata => ({
@@ -207,6 +213,7 @@ export function useAntDevice() {
       fecUserConfig: fecUserConfigRef.current,
       fecPowerAdjust: fecPowerAdjustRef.current,
       legacyCal: legacyCalRef.current,
+      bootDiagnostics: bootDiagnosticsRef.current,
     }),
     [],
   );
@@ -262,6 +269,10 @@ export function useAntDevice() {
   useEffect(() => {
     fecPowerAdjustRef.current = fecPowerAdjust;
   }, [fecPowerAdjust]);
+
+  useEffect(() => {
+    bootDiagnosticsRef.current = bootDiagnostics;
+  }, [bootDiagnostics]);
 
   // Periodically sync recorded packet count to UI without re-rendering on every ANT packet
   useEffect(() => {
@@ -536,6 +547,26 @@ export function useAntDevice() {
         recorderRef.current.recordMeta(getSessionMetadata());
         return;
       }
+      if (page === AntPage.IRT_DIAGNOSTICS) {
+        const decoded = decodeBootDiagnostics(data);
+        const prev = bootDiagnosticsRef.current;
+        const reboot = detectMidSessionReboot(prev, decoded);
+        if (reboot.rebooted) {
+          setRebootDetectedInSession(true);
+        }
+        const metaChanged =
+          !prev ||
+          prev.bootCount !== decoded.bootCount ||
+          prev.resetReasonMask !== decoded.resetReasonMask ||
+          prev.lastErrorCode !== decoded.lastErrorCode ||
+          prev.lastLine !== decoded.lastLine;
+        bootDiagnosticsRef.current = decoded;
+        setBootDiagnostics(decoded);
+        if (metaChanged) {
+          recorderRef.current.recordMeta(getSessionMetadata());
+        }
+        return;
+      }
 
       const t = decodeTrainerTelemetry(data, dev.deviceType);
       if (Object.keys(t).length > 0) {
@@ -644,6 +675,9 @@ export function useAntDevice() {
     setFecUserConfig(null);
     fecPowerAdjustRef.current = null;
     setFecPowerAdjust(null);
+    bootDiagnosticsRef.current = null;
+    setBootDiagnostics(null);
+    setRebootDetectedInSession(false);
   }, []);
 
   const connectStick = useCallback(async () => {
@@ -854,6 +888,7 @@ export function useAntDevice() {
         fecSettingsRef.current = null;
         fecUserConfigRef.current = null;
         fecPowerAdjustRef.current = null;
+        bootDiagnosticsRef.current = null;
         setProductInfo(null);
         setManufacturerInfo(null);
         setBatteryStatus(null);
@@ -861,6 +896,8 @@ export function useAntDevice() {
         setFecSettings(null);
         setFecUserConfig(null);
         setFecPowerAdjust(null);
+        setBootDiagnostics(null);
+        setRebootDetectedInSession(false);
 
         const period =
           deviceType === DeviceType.BIKE_POWER ? ChannelPeriod.BIKE_POWER : ChannelPeriod.FEC;
@@ -1037,6 +1074,7 @@ export function useAntDevice() {
         await tryReq(encodeRequestDataPage(AntPage.IRT_SETTINGS), 'Req 0xF2 IRT Settings');
         await tryReq(encodeRequestDataPage(AntPage.USER_CONFIGURATION), 'Req 0x37 User Config');
         await tryReq(encodeRequestDataPage(AntPage.IRT_POWER_ADJUST), 'Req 0xF3 Power Adjust');
+        await tryReq(encodeRequestDataPage(AntPage.IRT_DIAGNOSTICS), 'Req 0xF4 Diagnostics');
       } else {
         const subpages: Array<[number, string]> = [
           [LegacySubpage.CRR, 'Req Subpage 16 (Crr)'],
@@ -1339,6 +1377,8 @@ export function useAntDevice() {
     fecSettings,
     fecUserConfig,
     fecPowerAdjust,
+    bootDiagnostics,
+    rebootDetectedInSession,
     packetLogs,
     logPaused,
     setLogPaused,

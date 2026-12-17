@@ -36,6 +36,18 @@ export const AntPage = {
   IRT_EXTRA_INFO: 0xf1,
   IRT_SETTINGS: 0xf2,
   IRT_POWER_ADJUST: 0xf3,
+  IRT_DIAGNOSTICS: 0xf4,
+} as const;
+
+export const BootResetReasonBit = {
+  RESETPIN: 0x01,
+  DOG: 0x02,
+  SREQ: 0x04,
+  LOCKUP: 0x08,
+  OFF: 0x10,
+  LPCOMP: 0x20,
+  DIF: 0x40,
+  APP_ERROR: 0x80,
 } as const;
 
 export const IrtCommand = {
@@ -132,6 +144,17 @@ export interface FecPowerAdjustSettings {
   averageSeconds: number;
   servoSmoothingSteps: number;
   minAdjustSpeedMps: number;
+}
+
+export interface BootDiagnostics {
+  bootCount: number;
+  resetReasonMask: number;
+  resetReasons: string[];
+  hasErrorReset: boolean;
+  lastErrorCode: number;
+  lastLine: number;
+  uptimeS: number;
+  uptimeSaturated: boolean;
 }
 
 export interface LegacyCalibrationState {
@@ -283,6 +306,74 @@ export function decodeFecPowerAdjust(data: ArrayLike<number>): FecPowerAdjustSet
     servoSmoothingSteps: data[5],
     minAdjustSpeedMps: data[6],
   };
+}
+
+const BOOT_RESET_REASON_ENTRIES: ReadonlyArray<readonly [number, string]> = [
+  [BootResetReasonBit.RESETPIN, 'PIN'],
+  [BootResetReasonBit.DOG, 'WDT'],
+  [BootResetReasonBit.SREQ, 'SREQ'],
+  [BootResetReasonBit.LOCKUP, 'LOCKUP'],
+  [BootResetReasonBit.OFF, 'OFF'],
+  [BootResetReasonBit.LPCOMP, 'LPCOMP'],
+  [BootResetReasonBit.DIF, 'DIF'],
+  [BootResetReasonBit.APP_ERROR, 'APP_ERROR'],
+];
+
+const BOOT_ERROR_RESET_MASK =
+  BootResetReasonBit.APP_ERROR | BootResetReasonBit.LOCKUP | BootResetReasonBit.DOG;
+
+export function decodeBootResetReasons(mask: number): string[] {
+  const m = mask & 0xff;
+  if (m === 0) return ['POR'];
+  const reasons: string[] = [];
+  for (const [bit, label] of BOOT_RESET_REASON_ENTRIES) {
+    if ((m & bit) !== 0) {
+      reasons.push(label);
+    }
+  }
+  return reasons;
+}
+
+export function decodeBootDiagnostics(data: ArrayLike<number>): BootDiagnostics {
+  if (data.length < 8) {
+    throw new Error(`Boot diagnostics payload too short (${data.length} < 8)`);
+  }
+  const page = data[0];
+  if (page !== AntPage.IRT_DIAGNOSTICS) {
+    throw new Error(`Unexpected boot diagnostics page 0x${page.toString(16)}`);
+  }
+  const bootCount = data[1] & 0xff;
+  const resetReasonMask = data[2] & 0xff;
+  const lastErrorCode = readU16LE(data, 3);
+  const lastLine = readU16LE(data, 5);
+  const uptimeS = data[7] & 0xff;
+  return {
+    bootCount,
+    resetReasonMask,
+    resetReasons: decodeBootResetReasons(resetReasonMask),
+    hasErrorReset: (resetReasonMask & BOOT_ERROR_RESET_MASK) !== 0,
+    lastErrorCode,
+    lastLine,
+    uptimeS,
+    uptimeSaturated: uptimeS === 255,
+  };
+}
+
+export function detectMidSessionReboot(
+  prev: BootDiagnostics | null,
+  next: BootDiagnostics,
+): { rebooted: boolean; reason?: 'boot_count_jump' | 'uptime_drop' } {
+  if (!prev) return { rebooted: false };
+  if (next.bootCount > prev.bootCount) {
+    return { rebooted: true, reason: 'boot_count_jump' };
+  }
+  if (next.uptimeS < prev.uptimeS && prev.uptimeS - next.uptimeS >= 5) {
+    return { rebooted: true, reason: 'uptime_drop' };
+  }
+  if (next.bootCount < prev.bootCount) {
+    return { rebooted: true, reason: 'boot_count_jump' };
+  }
+  return { rebooted: false };
 }
 
 export function decodeLegacyGetSetSubpage(

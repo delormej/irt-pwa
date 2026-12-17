@@ -266,4 +266,162 @@ describe('AntSessionRecorder', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('decodes Page 0xF4 boot diagnostics packets in decodeAntPacketForLog', () => {
+    const diagBytes = new Uint8Array([0xf4, 0x02, 0x84, 0x07, 0x00, 0xf6, 0x01, 0x00]);
+    const decoded = decodeAntPacketForLog(diagBytes, DeviceType.FEC, 'trainer');
+    expect(decoded).toEqual({
+      bootCount: 2,
+      resetReasonMask: 0x84,
+      resetReasons: ['SREQ', 'APP_ERROR'],
+      hasErrorReset: true,
+      lastErrorCode: 7,
+      lastLine: 502,
+      uptimeS: 0,
+      uptimeSaturated: false,
+    });
+  });
+
+  it('emits automatic device_reboot markers on mid-session bootCount jump and uptimeS drop, but not on monotonic ticks', async () => {
+    const recorder = new AntSessionRecorder();
+    const startMs = 1_700_000_000_000;
+    const trainerCtx = {
+      source: 'trainer' as const,
+      deviceId: 12345,
+      deviceType: DeviceType.FEC,
+    };
+
+    await recorder.start(emptyMeta(), { preferStream: false, nowMs: startMs });
+
+    const pushF4 = (id: number, offsetMs: number, bytes: number[]) => {
+      recorder.recordPacket(
+        {
+          id,
+          timestampMs: startMs + offsetMs,
+          direction: 'RX',
+          channel: ANT_CHANNEL_TRAINER,
+          page: AntPage.IRT_DIAGNOSTICS,
+          data: new Uint8Array(bytes),
+        },
+        trainerCtx,
+      );
+    };
+
+    // Normal monotonic ticks: 12s -> 45s -> 78s (no marker)
+    pushF4(1, 1000, [0xf4, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 12]);
+    pushF4(2, 34_000, [0xf4, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 45]);
+    pushF4(3, 67_000, [0xf4, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 78]);
+
+    // Warm error reboot: bootCount 1 -> 2, APP_ERROR + SREQ, err 0x0007 @ line 502, uptime 0s
+    pushF4(4, 70_000, [0xf4, 0x02, 0x84, 0x07, 0x00, 0xf6, 0x01, 0x00]);
+
+    // Advance uptime to 120s (no marker)
+    pushF4(5, 190_000, [0xf4, 0x02, 0x84, 0x07, 0x00, 0xf6, 0x01, 120]);
+
+    // Cold brownout/POR reboot: bootCount resets to 1, uptime drops 120 -> 1s
+    pushF4(6, 195_000, [0xf4, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 1]);
+
+    const res = await recorder.stop(startMs + 200_000);
+    const records = res.jsonlContent!
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+
+    const markers = records.filter((r) => r.type === 'marker');
+    expect(markers).toHaveLength(2);
+
+    expect(markers[0]).toMatchObject({
+      v: 1,
+      type: 'marker',
+      tsMs: startMs + 70_000,
+      elapsedMs: 70_000,
+      label: 'device_reboot',
+      details: {
+        detectionReason: 'boot_count_jump',
+        prevBootCount: 1,
+        bootCount: 2,
+        resetReasonMask: 0x84,
+        resetReasons: ['SREQ', 'APP_ERROR'],
+        lastErrorCode: 7,
+        lastLine: 502,
+        prevUptimeS: 78,
+        uptimeS: 0,
+      },
+    });
+
+    expect(markers[1]).toMatchObject({
+      v: 1,
+      type: 'marker',
+      tsMs: startMs + 195_000,
+      elapsedMs: 195_000,
+      label: 'device_reboot',
+      details: {
+        detectionReason: 'uptime_drop',
+        prevBootCount: 2,
+        bootCount: 1,
+        resetReasonMask: 0x00,
+        resetReasons: ['POR'],
+        lastErrorCode: 0,
+        lastLine: 0,
+        prevUptimeS: 120,
+        uptimeS: 1,
+      },
+    });
+
+    const f4Packets = records.filter((r) => r.type === 'packet' && r.page === 0xf4);
+    expect(f4Packets).toHaveLength(6);
+    expect(f4Packets[0].decoded).toMatchObject({ bootCount: 1, uptimeS: 12, resetReasons: ['POR'] });
+  });
+
+  it('packs bootDiagnostics into session start metadata and detects reboot against initial meta', async () => {
+    const recorder = new AntSessionRecorder();
+    const startMs = 1_700_000_000_000;
+    const initialBootDiag = {
+      bootCount: 1,
+      resetReasonMask: 0x00,
+      resetReasons: ['POR'],
+      hasErrorReset: false,
+      lastErrorCode: 0,
+      lastLine: 0,
+      uptimeS: 90,
+      uptimeSaturated: false,
+    };
+
+    await recorder.start(emptyMeta({ bootDiagnostics: initialBootDiag }), {
+      preferStream: false,
+      nowMs: startMs,
+    });
+
+    recorder.recordPacket(
+      {
+        id: 1,
+        timestampMs: startMs + 5000,
+        direction: 'RX',
+        channel: ANT_CHANNEL_TRAINER,
+        page: AntPage.IRT_DIAGNOSTICS,
+        data: new Uint8Array([0xf4, 0x02, 0x84, 0x07, 0x00, 0xf6, 0x01, 0x00]),
+      },
+      { source: 'trainer', deviceId: 12345, deviceType: DeviceType.FEC },
+    );
+
+    const res = await recorder.stop(startMs + 6000);
+    const records = res.jsonlContent!
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+
+    expect(records[0].bootDiagnostics).toEqual(initialBootDiag);
+    const markers = records.filter((r) => r.type === 'marker');
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({
+      label: 'device_reboot',
+      details: {
+        detectionReason: 'boot_count_jump',
+        prevBootCount: 1,
+        bootCount: 2,
+        prevUptimeS: 90,
+        uptimeS: 0,
+      },
+    });
+  });
 });
