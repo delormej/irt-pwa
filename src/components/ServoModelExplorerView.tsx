@@ -154,27 +154,49 @@ function MagnetDrumSchematic({
   );
   const isParked = userServoPos >= MODEL_CONSTANTS.SERVO_MIN_RESISTANCE;
 
-  // Proportions matched to physical hardware photos:
-  // Large flywheel face on left; short teardrop armature tucked next to rim;
-  // magnet is ~1/4 flywheel diameter and at 800 ("FULL") only just fully occludes inside the flywheel face.
+  // Proportions matched to physical hardware photos & MAG_LUT_A10:
+  // Large machined flywheel on left (thick outer mass band 0.62R–1.00R, hollowed center recess,
+  // 0.24R bearing hub); short teardrop armature pivoted just below flywheel midline (dy ≈ +0.24R);
+  // round magnet (~0.19R radius, diameter ≈ outer-band width) sweeps linearly at 8.5°/100 ticks
+  // from parked clear under the servo (2000) across the outer aluminum band to full overlap (800).
   const fwCx = 132;
-  const fwCy = 114;
+  const fwCy = 116;
   const fwR = 82;
-  const pivotX = 234;
-  const pivotY = 166;
-  const armLen = 54;
-  const magR = 18;
+  const fwRecessR = 51; // 0.62R — inner wall of thick outer flywheel rim
+  const fwHubR = 20; // 0.24R — center bearing boss
+  const pivotX = 237;
+  const pivotY = 136;
+  const armLen = 40;
+  const magR = 16;
+  const cupR = 20;
+  const bossR = 11;
 
-  // Sweep angle (deg, SVG coords):
-  //   800  => -152° (magnet just fully inside the flywheel outer rim)
-  //   1600 => -220° (magnet just clears the outer rim, 0% overlap)
-  //   2000 => -250° (parked clear of flywheel)
-  const armAngleDeg = isParked
-    ? -220 - ((userServoPos - 1600) / 400) * 30
-    : -220 + engagement * 68;
+  // Linear servo sweep (deg, SVG coords where +y is down & angles increase clockwise):
+  //   2000 =>  78° (parked straight down / slightly away under servo housing)
+  //   1600 => 112° (just clear of outer flywheel rim, 0% overlap)
+  //   1100 => 154.5° (~60% overlap on rim, matching hardware photos & A(1100)/A(800))
+  //    800 => 180° (full overlap squarely across thick outer aluminum band)
+  const clampedServoPos = clamp(userServoPos, 800, 2000);
+  const armAngleDeg = 180 - ((clampedServoPos - 800) / 100) * 8.5;
   const armAngleRad = (armAngleDeg * Math.PI) / 180;
   const magCx = pivotX + armLen * Math.cos(armAngleRad);
   const magCy = pivotY + armLen * Math.sin(armAngleRad);
+
+  // Smooth tangent teardrop path joining pivot boss (r=bossR) and magnet cup (r=cupR)
+  const sinAlpha = (cupR - bossR) / armLen;
+  const cosAlpha = Math.sqrt(1 - sinAlpha * sinAlpha);
+  const bTx = -bossR * sinAlpha;
+  const bTy = bossR * cosAlpha;
+  const cTx = armLen - cupR * sinAlpha;
+  const cTy = cupR * cosAlpha;
+  const armPath = `M ${bTx.toFixed(2)} ${(-bTy).toFixed(2)} L ${cTx.toFixed(2)} ${(-cTy).toFixed(
+    2,
+  )} A ${cupR} ${cupR} 0 1 1 ${cTx.toFixed(2)} ${cTy.toFixed(2)} L ${bTx.toFixed(
+    2,
+  )} ${bTy.toFixed(2)} A ${bossR} ${bossR} 0 0 1 ${bTx.toFixed(2)} ${(-bTy).toFixed(2)} Z`;
+
+  const arcStartRad = (78 * Math.PI) / 180;
+  const arcEndRad = (180 * Math.PI) / 180;
 
   const eddyIntensity = clamp(magnetWatts / 450, 0, 1);
   const spinDurSec = speedMps > 0.5 ? clamp(3.2 / speedMps, 0.25, 4) : 0;
@@ -187,9 +209,9 @@ function MagnetDrumSchematic({
         <div>
           <h3 className="md-explorer-subhead">Inside the Resistance Unit</h3>
           <p className="md-muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
-            Looking face-on at the aluminum flywheel: a short pivoting arm sweeps the round magnet
-            from parked off the rim (<code>2000 → 1600</code>) until it just fully overlaps the
-            outer face of the flywheel (<code>800</code>). The spacing between magnet and flywheel
+            Looking face-on at the machined aluminum flywheel: a short pivoting arm sweeps the round
+            magnet from parked off the rim (<code>2000 → 1600</code>) across the thick outer
+            aluminum band until it fully overlaps at <code>800</code>. The face-to-face air gap
             stays fixed (tuned by <code>gap_offset</code>).
           </p>
         </div>
@@ -208,8 +230,13 @@ function MagnetDrumSchematic({
       >
         <defs>
           <radialGradient id="drumGrad" cx="50%" cy="50%" r="50%">
-            <stop offset="58%" stopColor="var(--md-sys-color-surface-container-highest)" />
+            <stop offset="60%" stopColor="var(--md-sys-color-surface-container-highest)" />
             <stop offset="100%" stopColor="var(--md-sys-color-outline-variant)" />
+          </radialGradient>
+          <radialGradient id="drumRecessGrad" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="var(--md-sys-color-surface-container-low)" />
+            <stop offset="82%" stopColor="var(--md-sys-color-surface-container)" />
+            <stop offset="100%" stopColor="var(--md-sys-color-surface-container-high)" />
           </radialGradient>
           <radialGradient id="eddyGlow" cx="50%" cy="50%" r="50%">
             <stop
@@ -238,49 +265,23 @@ function MagnetDrumSchematic({
 
         {/* Sweep arc track guide (2000 -> 1600 -> 800) */}
         <path
-          d={`M ${(pivotX + armLen * Math.cos((-250 * Math.PI) / 180)).toFixed(1)} ${(
+          d={`M ${(pivotX + armLen * Math.cos(arcStartRad)).toFixed(1)} ${(
             pivotY +
-            armLen * Math.sin((-250 * Math.PI) / 180)
+            armLen * Math.sin(arcStartRad)
           ).toFixed(1)} A ${armLen} ${armLen} 0 0 1 ${(
             pivotX +
-            armLen * Math.cos((-152 * Math.PI) / 180)
-          ).toFixed(1)} ${(pivotY + armLen * Math.sin((-152 * Math.PI) / 180)).toFixed(1)}`}
+            armLen * Math.cos(arcEndRad)
+          ).toFixed(1)} ${(pivotY + armLen * Math.sin(arcEndRad)).toFixed(1)}`}
           fill="none"
           stroke="var(--md-sys-color-outline)"
           strokeWidth="1.4"
           strokeDasharray="3 3"
           opacity="0.6"
         />
-        <text
-          x="194"
-          y="118"
-          fontSize="9.5"
-          fontFamily="var(--md-ref-typeface-mono)"
-          fill="var(--md-sys-color-on-surface-variant)"
-        >
-          800
-        </text>
-        <text
-          x="196"
-          y="224"
-          fontSize="9.5"
-          fontFamily="var(--md-ref-typeface-mono)"
-          fill="var(--md-sys-color-on-surface-variant)"
-        >
-          1600
-        </text>
-        <text
-          x="234"
-          y="234"
-          fontSize="9.5"
-          fontFamily="var(--md-ref-typeface-mono)"
-          fill="var(--md-sys-color-on-surface-variant)"
-        >
-          2000
-        </text>
 
-        {/* Aluminum Flywheel (Face View on Left) */}
+        {/* Aluminum Flywheel (Face View on Left — thick outer mass band + hollowed-out center recess) */}
         <g transform={`translate(${fwCx}, ${fwCy})`}>
+          {/* Outer thick aluminum mass band */}
           <circle
             cx="0"
             cy="0"
@@ -289,17 +290,29 @@ function MagnetDrumSchematic({
             stroke="var(--md-sys-color-outline)"
             strokeWidth="2.5"
           />
+          {/* Hollowed-out recessed center cup (0.62R) */}
           <circle
             cx="0"
             cy="0"
-            r={fwR - 14}
+            r={fwRecessR}
+            fill="url(#drumRecessGrad)"
+            stroke="var(--md-sys-color-outline)"
+            strokeOpacity="0.65"
+            strokeWidth="1.5"
+          />
+          {/* Subtle dashed centerline of the outer eddy-current track */}
+          <circle
+            cx="0"
+            cy="0"
+            r={(fwR + fwRecessR) / 2}
             fill="none"
             stroke="var(--md-sys-color-outline-variant)"
-            strokeWidth="1.5"
-            strokeDasharray="6 4"
+            strokeWidth="1"
+            strokeDasharray="5 5"
+            opacity="0.7"
           />
 
-          {/* Spinning flywheel spokes */}
+          {/* Spinning flywheel rotation cues */}
           <g>
             {spinDurSec > 0 && (
               <animateTransform
@@ -312,37 +325,80 @@ function MagnetDrumSchematic({
               />
             )}
             <line
-              x1={-(fwR - 10)}
+              x1={-(fwRecessR - 4)}
               y1="0"
-              x2={fwR - 10}
+              x2={fwRecessR - 4}
               y2="0"
               stroke="var(--md-sys-color-outline)"
-              strokeWidth="2"
-              opacity="0.35"
+              strokeWidth="1.6"
+              opacity="0.3"
             />
             <line
               x1="0"
-              y1={-(fwR - 10)}
+              y1={-(fwRecessR - 4)}
               x2="0"
-              y2={fwR - 10}
+              y2={fwRecessR - 4}
               stroke="var(--md-sys-color-outline)"
-              strokeWidth="2"
-              opacity="0.35"
+              strokeWidth="1.6"
+              opacity="0.3"
             />
-            <circle cx={fwR - 22} cy="0" r="3.5" fill="var(--md-sys-color-primary)" opacity="0.8" />
+            <circle
+              cx={(fwR + fwRecessR) / 2}
+              cy="0"
+              r="3.2"
+              fill="var(--md-sys-color-primary)"
+              opacity="0.85"
+            />
           </g>
 
-          {/* Center axle */}
+          {/* Center bearing hub (0.24R) */}
           <circle
             cx="0"
             cy="0"
-            r="14"
-            fill="var(--md-sys-color-surface-container-high)"
+            r={fwHubR}
+            fill="var(--md-sys-color-surface-container-highest)"
             stroke="var(--md-sys-color-outline)"
             strokeWidth="2"
           />
-          <circle cx="0" cy="0" r="5" fill="var(--md-sys-color-primary)" />
+          <circle
+            cx="0"
+            cy="0"
+            r="10"
+            fill="var(--md-sys-color-surface-container-high)"
+            stroke="var(--md-sys-color-outline-variant)"
+            strokeWidth="1.2"
+          />
+          <circle cx="0" cy="0" r="4.5" fill="var(--md-sys-color-primary)" />
         </g>
+
+        {/* Sweep position markers (rendered above flywheel so 800 stays visible on the outer band) */}
+        <text
+          x="188"
+          y="109"
+          fontSize="9.5"
+          fontFamily="var(--md-ref-typeface-mono)"
+          fill="var(--md-sys-color-on-surface-variant)"
+        >
+          800
+        </text>
+        <text
+          x="202"
+          y="207"
+          fontSize="9.5"
+          fontFamily="var(--md-ref-typeface-mono)"
+          fill="var(--md-sys-color-on-surface-variant)"
+        >
+          1600
+        </text>
+        <text
+          x="246"
+          y="209"
+          fontSize="9.5"
+          fontFamily="var(--md-ref-typeface-mono)"
+          fill="var(--md-sys-color-on-surface-variant)"
+        >
+          2000
+        </text>
 
         {/* Eddy-current braking footprint clipped directly onto the flywheel face */}
         {!isParked && (
@@ -364,20 +420,20 @@ function MagnetDrumSchematic({
         {/* Short Teardrop Pivot Armature & Round Neodymium Magnet Disc */}
         <g transform={`translate(${pivotX}, ${pivotY}) rotate(${armAngleDeg.toFixed(1)})`}>
           <path
-            d={`M 0 -13 L ${armLen} -23 A 23 23 0 1 1 ${armLen} 23 L 0 13 A 13 13 0 1 1 0 -13 Z`}
+            d={armPath}
             fill="var(--md-sys-color-secondary-container)"
             fillOpacity="0.9"
             stroke="var(--md-sys-color-outline)"
             strokeWidth="1.5"
           />
           {/* 4-bolt servo horn hole pattern around pivot */}
-          {[-5.5, 5.5].map((bx) =>
-            [-5.5, 5.5].map((by) => (
+          {[-4.5, 4.5].map((bx) =>
+            [-4.5, 4.5].map((by) => (
               <circle
                 key={`${bx},${by}`}
                 cx={bx}
                 cy={by}
-                r="1.7"
+                r="1.4"
                 fill="var(--md-sys-color-on-surface-variant)"
                 opacity="0.6"
               />
@@ -407,7 +463,7 @@ function MagnetDrumSchematic({
                 ? 'var(--md-sys-color-on-surface-variant)'
                 : 'var(--md-sys-color-on-primary)'
             }
-            fontSize="8.5"
+            fontSize="8"
             fontWeight="700"
           >
             MAG
@@ -418,12 +474,12 @@ function MagnetDrumSchematic({
         <circle
           cx={pivotX}
           cy={pivotY}
-          r="8"
+          r="7"
           fill="var(--md-sys-color-primary-container)"
           stroke="var(--md-sys-color-primary)"
           strokeWidth="2"
         />
-        <circle cx={pivotX} cy={pivotY} r="2.8" fill="var(--md-sys-color-primary)" />
+        <circle cx={pivotX} cy={pivotY} r="2.5" fill="var(--md-sys-color-primary)" />
 
         {/* Flywheel Labels */}
         <text
@@ -438,7 +494,7 @@ function MagnetDrumSchematic({
         </text>
         <text
           x={fwCx}
-          y="216"
+          y="220"
           textAnchor="middle"
           fill="var(--md-sys-color-on-surface-variant)"
           fontSize="10.5"
@@ -2245,7 +2301,8 @@ export function ServoModelExplorerView({
             <span className="md-muted" style={{ fontSize: '0.8rem' }}>
               <strong>What it changes:</strong> Multiplies magnetic braking strength by{' '}
               <code>k_gap = 1 + offset/1000</code> (±0.1% per step) to compensate for small
-              assembly/shim differences in the fixed axial gap between the magnet and flywheel face.
+              assembly/shim differences in the fixed axial (face-to-face) gap between the magnet and
+              flywheel.
             </span>
           </div>
 
@@ -2440,10 +2497,11 @@ export function ServoModelExplorerView({
             <span className="md-step-num">2</span>
             <h3>Face-Sweep Curve A(x)</h3>
             <p>
-              At a fixed axial gap behind the flywheel, moving the servo from <code>1600</code>{' '}
-              down toward <code>800</code> sweeps the round magnet disc inward across the spinning
-              aluminum face. As overlap area grows, the 33-point lookup table <code>A(x)</code>{' '}
-              ramps smoothly — scaled by <code>gap_offset</code> for the axial gap.
+              At a fixed face-to-face (axial) gap behind the flywheel, moving the servo from{' '}
+              <code>1600</code> down toward <code>800</code> sweeps the round magnet disc inward
+              across the spinning outer aluminum band. As overlap area grows, the 33-point lookup
+              table <code>A(x)</code> ramps smoothly — scaled by <code>gap_offset</code> for that
+              fixed air gap.
             </p>
           </article>
 
