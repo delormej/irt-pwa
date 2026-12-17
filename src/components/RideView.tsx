@@ -4,6 +4,7 @@ import {
   IrtExtraInfo,
   RESISTANCE_MODE_LABELS,
   SERVO_LIMITS,
+  TrainerMode,
   TrainerTelemetry,
 } from '../ant/irtProtocol';
 import {
@@ -40,7 +41,7 @@ interface RideViewProps {
   telemetry: TrainerTelemetry;
   rideSamples: RideSample[];
   rideStats: RideStats;
-  trainerMode: 'erg' | 'resistance' | 'grade' | null;
+  trainerMode: TrainerMode | null;
   ergWatts: number;
   gradePct: number;
   basicPct: number;
@@ -402,7 +403,9 @@ export function RideView({
               </div>
 
           <div className="md-field-group">
-            <label className="md-field-label">Quick Servo Stops</label>
+            <label className="md-field-label">
+              Quick Servo Stops{trainerMode === 'standard' ? ' · Standard Active' : ''}
+            </label>
             <div className="md-row">
               <button
                 type="button"

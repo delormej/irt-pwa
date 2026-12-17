@@ -30,6 +30,7 @@ import {
   encodeSetServoPosition,
   encodeTargetPower,
   encodeTrackResistance,
+  resistanceModeToTrainerMode,
 } from './irtProtocol';
 
 describe('ANT serial framer', () => {
@@ -71,6 +72,15 @@ describe('IRT FE-C protocol decoders', () => {
     expect(() =>
       decodeIrtExtraInfo([0x24, 0xd0, 0x07, 0x00, 0x40, 0x00, 0x00, 0x15]),
     ).toThrow();
+  });
+
+  it('maps all 4 firmware resistance modes to UI TrainerMode values', () => {
+    expect(resistanceModeToTrainerMode(0)).toBe('resistance');
+    expect(resistanceModeToTrainerMode(1)).toBe('standard');
+    expect(resistanceModeToTrainerMode(2)).toBe('erg');
+    expect(resistanceModeToTrainerMode(3)).toBe('grade');
+    expect(resistanceModeToTrainerMode(undefined)).toBeNull();
+    expect(resistanceModeToTrainerMode(4)).toBeNull();
   });
 
   it('decodes product info (firmware 2.0.1, serial 0x3B152846)', () => {

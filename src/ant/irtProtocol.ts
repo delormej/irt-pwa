@@ -10,6 +10,10 @@ export const DeviceType = {
   CONTROLS: 0x10,
   FEC: 0x11,
   HEART_RATE: 0x78,
+  BIKE_SPEED_CADENCE: 0x79,
+  BIKE_CADENCE: 0x7a,
+  BIKE_SPEED: 0x7b,
+  STRIDE_SPEED_DISTANCE: 0x7c,
 } as const;
 
 export const ChannelPeriod = {
@@ -69,12 +73,37 @@ export const SERVO_LIMITS = {
   PARKED_OFF: 2000,
 } as const;
 
+export type TrainerMode = 'standard' | 'resistance' | 'erg' | 'grade';
+
 export const RESISTANCE_MODE_LABELS: Record<number, string> = {
   0: 'Basic / %',
   1: 'Standard / Servo',
   2: 'ERG',
   3: 'Sim / Grade',
 };
+
+/**
+ * Map the 2-bit resistance mode from IRT Extra Info (Page 0xF1) to a UI TrainerMode.
+ * Firmware modes (mode - 0x40):
+ *   0 = RESISTANCE_SET_PERCENT  (Basic / %)
+ *   1 = RESISTANCE_SET_STANDARD (Standard levels 0–9; boot default)
+ *   2 = RESISTANCE_SET_ERG      (ERG / Target Power)
+ *   3 = RESISTANCE_SET_SIM      (Sim / Grade)
+ */
+export function resistanceModeToTrainerMode(mode?: number): TrainerMode | null {
+  switch (mode) {
+    case 0:
+      return 'resistance';
+    case 1:
+      return 'standard';
+    case 2:
+      return 'erg';
+    case 3:
+      return 'grade';
+    default:
+      return null;
+  }
+}
 
 export interface IrtExtraInfo {
   page: number;

@@ -6,6 +6,8 @@ import {
   DeviceType,
   RESISTANCE_MODE_LABELS,
   SERVO_LIMITS,
+  TrainerMode,
+  resistanceModeToTrainerMode,
 } from './ant/irtProtocol';
 import { ANT_CHANNEL_POWER_METER } from './ant/webusbAnt';
 import {
@@ -100,6 +102,10 @@ const DEVICE_TYPE_LABELS: Record<number, string> = {
   [DeviceType.CONTROLS]: 'Controls (0x10)',
   [DeviceType.FEC]: 'FE-C Trainer (0x11)',
   [DeviceType.HEART_RATE]: 'Heart Rate (0x78)',
+  [DeviceType.BIKE_SPEED_CADENCE]: 'Bike Speed & Cadence (0x79)',
+  [DeviceType.BIKE_CADENCE]: 'Bike Cadence (0x7A)',
+  [DeviceType.BIKE_SPEED]: 'Bike Speed (0x7B)',
+  [DeviceType.STRIDE_SPEED_DISTANCE]: 'Stride Speed & Distance (0x7C)',
 };
 
 function getSignalInfo(device: {
@@ -225,16 +231,33 @@ export function App() {
   const [showAllDevices, setShowAllDevices] = useState(false);
 
   // Servo & trainer mode controls
-  const [trainerMode, setTrainerMode] = useState<'erg' | 'resistance' | 'grade'>('erg');
-  const liveRollerMode: 'erg' | 'resistance' | 'grade' | null =
-    ant.extraInfo?.resistanceMode === 2
-      ? 'erg'
-      : ant.extraInfo?.resistanceMode === 0
-        ? 'resistance'
-        : ant.extraInfo?.resistanceMode === 3
-          ? 'grade'
-          : null;
+  const [trainerMode, setTrainerMode] = useState<TrainerMode | null>(null);
+  const liveRollerMode = resistanceModeToTrainerMode(ant.extraInfo?.resistanceMode);
+  useEffect(() => {
+    setTrainerMode(liveRollerMode);
+  }, [liveRollerMode]);
   const [servoInput, setServoInput] = useState<number>(SERVO_LIMITS.PARKED_OFF);
+  const lastLiveServoRef = useRef<number | undefined>(undefined);
+  const servoEditingRef = useRef(false);
+  const pendingServoSyncRef = useRef(false);
+  const scheduleServoSync = () => {
+    servoEditingRef.current = false;
+    pendingServoSyncRef.current = true;
+  };
+  useEffect(() => {
+    if (ant.extraInfo === null) {
+      lastLiveServoRef.current = undefined;
+      pendingServoSyncRef.current = false;
+      return;
+    }
+    const pos = ant.extraInfo.servoPosition;
+    const changed = pos !== lastLiveServoRef.current;
+    lastLiveServoRef.current = pos;
+    if (!servoEditingRef.current && (changed || pendingServoSyncRef.current)) {
+      pendingServoSyncRef.current = false;
+      setServoInput(pos);
+    }
+  }, [ant.extraInfo]);
   const [resInput, setResInput] = useState('25');
   const [powerInput, setPowerInput] = useState('200');
   const [gradeInput, setGradeInput] = useState('3.0');
@@ -1084,7 +1107,18 @@ export function App() {
                           {isSelectedRoller ? (
                             <div className="md-row">
                               {ant.deviceConnectionState === 'connected' && (
-                                <span className="md-chip ok">Roller Connected</span>
+                                <>
+                                  <span className="md-chip ok">Roller Connected</span>
+                                  <button
+                                    type="button"
+                                    className="md-btn md-btn-tonal sm"
+                                    onClick={() => void ant.blinkLed()}
+                                    disabled={ant.busy}
+                                    title="Blink the status LED on this roller to identify it"
+                                  >
+                                    Blink LED
+                                  </button>
+                                </>
                               )}
                               {ant.deviceConnectionState === 'searching' && (
                                 <span className="md-chip warn">Searching…</span>
@@ -1251,14 +1285,6 @@ export function App() {
                     </span>
                     <h2>Servo &amp; Resistance Mode</h2>
                   </div>
-                  <button
-                    type="button"
-                    className="md-btn md-btn-tonal sm"
-                    onClick={() => void ant.blinkLed()}
-                    disabled={!ant.activeDevice || ant.busy}
-                  >
-                    Blink LED
-                  </button>
                 </div>
 
                 <div className="md-metrics">
@@ -1304,6 +1330,21 @@ export function App() {
                       SERVO_LIMITS.PARKED_OFF,
                       Math.max(SERVO_LIMITS.MAX_RESISTANCE, servoInput),
                     )}
+                    onPointerDown={() => {
+                      servoEditingRef.current = true;
+                    }}
+                    onPointerUp={() => {
+                      servoEditingRef.current = false;
+                    }}
+                    onPointerCancel={() => {
+                      servoEditingRef.current = false;
+                    }}
+                    onLostPointerCapture={() => {
+                      servoEditingRef.current = false;
+                    }}
+                    onBlur={() => {
+                      servoEditingRef.current = false;
+                    }}
                     onChange={(e) => setServoInput(Number(e.target.value))}
                     aria-label="Servo target position"
                   />
@@ -1315,13 +1356,22 @@ export function App() {
                       min={699}
                       max={2107}
                       value={servoInput}
+                      onFocus={() => {
+                        servoEditingRef.current = true;
+                      }}
+                      onBlur={() => {
+                        servoEditingRef.current = false;
+                      }}
                       onChange={(e) => setServoInput(Number(e.target.value))}
                       style={{ width: 108 }}
                     />
                     <button
                       type="button"
                       className="md-btn md-btn-filled"
-                      onClick={() => void ant.moveServo(servoInput)}
+                      onClick={() => {
+                        servoEditingRef.current = false;
+                        void ant.moveServo(servoInput).then(scheduleServoSync, () => {});
+                      }}
                       disabled={!ant.activeDevice || ant.busy || servoErr !== null}
                     >
                       Move Servo
@@ -1330,8 +1380,11 @@ export function App() {
                       type="button"
                       className="md-btn md-btn-tonal sm"
                       onClick={() => {
+                        servoEditingRef.current = false;
                         setServoInput(SERVO_LIMITS.MAX_RESISTANCE);
-                        void ant.moveServo(SERVO_LIMITS.MAX_RESISTANCE);
+                        void ant
+                          .moveServo(SERVO_LIMITS.MAX_RESISTANCE)
+                          .then(scheduleServoSync, () => {});
                       }}
                       disabled={!ant.activeDevice || ant.busy}
                     >
@@ -1341,8 +1394,11 @@ export function App() {
                       type="button"
                       className="md-btn md-btn-tonal sm"
                       onClick={() => {
+                        servoEditingRef.current = false;
                         setServoInput(SERVO_LIMITS.MIN_RESISTANCE);
-                        void ant.moveServo(SERVO_LIMITS.MIN_RESISTANCE);
+                        void ant
+                          .moveServo(SERVO_LIMITS.MIN_RESISTANCE)
+                          .then(scheduleServoSync, () => {});
                       }}
                       disabled={!ant.activeDevice || ant.busy}
                     >
@@ -1352,8 +1408,11 @@ export function App() {
                       type="button"
                       className="md-btn md-btn-outlined sm"
                       onClick={() => {
+                        servoEditingRef.current = false;
                         setServoInput(SERVO_LIMITS.PARKED_OFF);
-                        void ant.moveServo(SERVO_LIMITS.PARKED_OFF);
+                        void ant
+                          .moveServo(SERVO_LIMITS.PARKED_OFF)
+                          .then(scheduleServoSync, () => {});
                       }}
                       disabled={!ant.activeDevice || ant.busy}
                     >
@@ -1364,12 +1423,13 @@ export function App() {
                 </div>
 
                 <div className="md-field-group">
-                  <span className="md-field-label">Set Trainer Mode</span>
+                  <span className="md-field-label">Trainer Mode</span>
                   <div className="md-segmented" role="group" aria-label="Trainer control mode">
                     {(
                       [
-                        ['erg', 'ERG (W)'],
+                        ['standard', 'Standard'],
                         ['resistance', 'Basic (%)'],
+                        ['erg', 'ERG (W)'],
                         ['grade', 'Grade (%)'],
                       ] as const
                     ).map(([mode, label]) => {
@@ -1380,8 +1440,13 @@ export function App() {
                           key={mode}
                           type="button"
                           className={`md-segmented-btn ${selected ? 'selected' : ''}`}
+                          aria-pressed={selected}
                           onClick={() => setTrainerMode(mode)}
-                          title={isLive ? `${label} is currently active on the roller` : `Show ${label} controls`}
+                          title={
+                            isLive
+                              ? `${label} is currently active on the roller`
+                              : `Show ${label} controls`
+                          }
                         >
                           {isLive && <CheckIcon size={16} />}
                           {label}
@@ -1389,6 +1454,22 @@ export function App() {
                       );
                     })}
                   </div>
+
+                  {trainerMode === null && (
+                    <span className="md-muted">
+                      {ant.activeDevice
+                        ? 'Waiting for roller mode telemetry, or choose a mode above to send a command.'
+                        : 'Connect a roller to sync its active mode, or choose a mode above.'}
+                    </span>
+                  )}
+
+                  {trainerMode === 'standard' && (
+                    <span className="md-muted">
+                      {liveRollerMode === 'standard'
+                        ? `Standard mode active (Level ${ant.extraInfo?.target ?? 0}) — default boot / ANT+ remote mode. Use Direct Servo Position above to move the magnet, or pick Basic (%), ERG (W), or Grade (%) to switch.`
+                        : 'Standard mode (levels 0–9) is set on boot or via the ANT+ remote / BLE and cannot be selected over ANT+ FE-C. Use Direct Servo Position above or Basic (%) for static resistance.'}
+                    </span>
+                  )}
 
                   {trainerMode === 'erg' && (
                     <div className="md-stack" style={{ gap: 4 }}>
@@ -1407,7 +1488,10 @@ export function App() {
                         <button
                           type="button"
                           className="md-btn md-btn-filled"
-                          onClick={() => void ant.setTargetPower(Number(powerInput))}
+                          onClick={() => {
+                            servoEditingRef.current = false;
+                            void ant.setTargetPower(Number(powerInput)).then(scheduleServoSync, () => {});
+                          }}
                           disabled={!ant.activeDevice || ant.busy || ergErr !== null}
                         >
                           Set ERG ({powerInput} W)
@@ -1434,7 +1518,12 @@ export function App() {
                         <button
                           type="button"
                           className="md-btn md-btn-filled"
-                          onClick={() => void ant.setBasicResistance(Number(resInput))}
+                          onClick={() => {
+                            servoEditingRef.current = false;
+                            void ant
+                              .setBasicResistance(Number(resInput))
+                              .then(scheduleServoSync, () => {});
+                          }}
                           disabled={!ant.activeDevice || ant.busy || basicErr !== null}
                         >
                           Set Resistance ({resInput}%)
@@ -1461,7 +1550,12 @@ export function App() {
                         <button
                           type="button"
                           className="md-btn md-btn-filled"
-                          onClick={() => void ant.setTrackResistance(Number(gradeInput))}
+                          onClick={() => {
+                            servoEditingRef.current = false;
+                            void ant
+                              .setTrackResistance(Number(gradeInput))
+                              .then(scheduleServoSync, () => {});
+                          }}
                           disabled={!ant.activeDevice || ant.busy || gradeErr !== null}
                         >
                           Set Grade ({gradeInput}%)
