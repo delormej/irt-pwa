@@ -605,6 +605,7 @@ function ExplorerCurveCharts({
 }) {
   const [hoverSpeedMph, setHoverSpeedMph] = useState<number | null>(null);
   const [hoverServo, setHoverServo] = useState<number | null>(null);
+  const [hoverThermalSpeedMph, setHoverThermalSpeedMph] = useState<number | null>(null);
 
   const width = 760;
   const height = 310;
@@ -1034,6 +1035,10 @@ function ExplorerCurveCharts({
 
     const deadzoneX = xAtPos(1600);
     const hoverA = hoverServo !== null ? eddyAOfX(hoverServo) * currentOp.kGap : null;
+    const hoverMagW =
+      hoverServo !== null
+        ? magnetResistanceWatts(speedMps, hoverServo, settings.gapOffset, settings.drumDeltaTC)
+        : null;
 
     return (
       <>
@@ -1051,10 +1056,10 @@ function ExplorerCurveCharts({
               <i className="md-legend-dot level" /> Clickable Standard Levels (L0–L6)
             </span>
           </div>
-          {hoverServo !== null && hoverA !== null && (
+          {hoverServo !== null && hoverA !== null && hoverMagW !== null && (
             <span className="md-chip primary mono">
               Servo {hoverServo} ({Math.round(basicPercentFromUserPos(hoverServo))}%) → A ={' '}
-              {hoverA.toFixed(1)} W asymptote
+              {hoverA.toFixed(1)} W · {Math.round(hoverMagW)} W @{formatSpeed(speedMps, speedUnit)}
             </span>
           )}
         </div>
@@ -1259,6 +1264,37 @@ function ExplorerCurveCharts({
             </g>
           )}
 
+          {/* Hover crosshair */}
+          {hoverServo !== null && hoverA !== null && (
+            <g style={{ pointerEvents: 'none' }}>
+              <line
+                x1={xAtPos(hoverServo)}
+                y1={padT}
+                x2={xAtPos(hoverServo)}
+                y2={padT + plotH}
+                stroke="var(--md-sys-color-on-surface-variant)"
+                strokeWidth="1"
+                strokeDasharray="3 3"
+              />
+              {Math.abs(currentOp.kGap - 1) > 0.002 && (
+                <circle
+                  cx={xAtPos(hoverServo)}
+                  cy={yAtA(eddyAOfX(hoverServo))}
+                  r="4"
+                  fill="var(--md-sys-color-secondary)"
+                  stroke="var(--md-sys-color-surface)"
+                  strokeWidth="1.5"
+                />
+              )}
+              <circle
+                cx={xAtPos(hoverServo)}
+                cy={yAtA(hoverA)}
+                r="5"
+                fill="var(--md-sys-color-on-surface)"
+              />
+            </g>
+          )}
+
           {/* Active point */}
           <circle
             cx={activeX}
@@ -1300,6 +1336,10 @@ function ExplorerCurveCharts({
     const endDeltaT = warmupSeries[warmupSeries.length - 1]?.deltaTC ?? 0;
     const driftPct = startMagW > 1 ? ((endMagW - startMagW) / startMagW) * 100 : 0;
 
+    const hoverMps = hoverThermalSpeedMph !== null ? hoverThermalSpeedMph / MPS_TO_MPH : null;
+    const hoverCurFactor = hoverMps !== null ? eddySpeedFactor(hoverMps, settings.drumDeltaTC) : null;
+    const hoverColdFactor = hoverMps !== null ? eddySpeedFactor(hoverMps, 0) : null;
+
     return (
       <div className="md-explorer-thermal-stack">
         <div className="md-explorer-chart-toolbar">
@@ -1313,10 +1353,19 @@ function ExplorerCurveCharts({
               {formatSpeed(thermalVPkMps(settings.drumDeltaTC), speedUnit)})
             </span>
           </div>
-          <span className="md-chip">
-            Speed Factor: {(curFactor * 100).toFixed(1)}%
-            {settings.drumDeltaTC > 0 ? ` (vs ${(coldFactor * 100).toFixed(1)}% cold)` : ''}
-          </span>
+          {hoverMps !== null && hoverCurFactor !== null && hoverColdFactor !== null ? (
+            <span className="md-chip primary mono">
+              @{formatSpeed(hoverMps, speedUnit)} → {(hoverCurFactor * 100).toFixed(1)}%
+              {settings.drumDeltaTC > 0
+                ? ` (vs ${(hoverColdFactor * 100).toFixed(1)}% cold)`
+                : ''}
+            </span>
+          ) : (
+            <span className="md-chip">
+              Speed Factor: {(curFactor * 100).toFixed(1)}%
+              {settings.drumDeltaTC > 0 ? ` (vs ${(coldFactor * 100).toFixed(1)}% cold)` : ''}
+            </span>
+          )}
         </div>
 
         <svg
@@ -1324,6 +1373,13 @@ function ExplorerCurveCharts({
           className="md-ride-svg"
           role="img"
           aria-label="Smythe eddy-current speed factor curve"
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const svgX = ((e.clientX - rect.left) / rect.width) * width;
+            const frac = clamp((svgX - padL) / plotW, 0, 1);
+            setHoverThermalSpeedMph(Math.round(frac * maxSpeedMph * 2) / 2);
+          }}
+          onMouseLeave={() => setHoverThermalSpeedMph(null)}
         >
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const y = yAtPct(f);
@@ -1429,6 +1485,37 @@ function ExplorerCurveCharts({
               stroke="var(--md-sys-color-primary)"
               strokeWidth="3"
             />
+          )}
+
+          {/* Hover crosshair */}
+          {hoverThermalSpeedMph !== null && hoverCurFactor !== null && hoverColdFactor !== null && (
+            <g style={{ pointerEvents: 'none' }}>
+              <line
+                x1={xAtMph(hoverThermalSpeedMph)}
+                y1={padT}
+                x2={xAtMph(hoverThermalSpeedMph)}
+                y2={padT + plotH}
+                stroke="var(--md-sys-color-on-surface-variant)"
+                strokeWidth="1"
+                strokeDasharray="3 3"
+              />
+              {settings.drumDeltaTC > 0 && (
+                <circle
+                  cx={xAtMph(hoverThermalSpeedMph)}
+                  cy={yAtPct(hoverColdFactor)}
+                  r="4"
+                  fill="var(--md-sys-color-secondary)"
+                  stroke="var(--md-sys-color-surface)"
+                  strokeWidth="1.5"
+                />
+              )}
+              <circle
+                cx={xAtMph(hoverThermalSpeedMph)}
+                cy={yAtPct(hoverCurFactor)}
+                r="5"
+                fill="var(--md-sys-color-on-surface)"
+              />
+            </g>
           )}
 
           {/* Current speed dot */}

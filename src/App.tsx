@@ -244,10 +244,14 @@ export function App() {
   const [persistSettings, setPersistSettings] = useState(true);
   const [showSettingsRef, setShowSettingsRef] = useState(false);
 
-  // FE-C user config & power meter pairing (0xF3) fields
-  const [fecBikeWeightInput, setFecBikeWeightInput] = useState(() =>
+  // Weight & FE-C power meter pairing (0xF3) fields
+  const [bikeWeightInput, setBikeWeightInput] = useState(() =>
     formatWeightFromKg(9.0, getInitialWeightUnit()),
   );
+  const bikeWeightRef = useRef(bikeWeightInput);
+  bikeWeightRef.current = bikeWeightInput;
+  const weightUnitRef = useRef(weightUnit);
+  weightUnitRef.current = weightUnit;
   const [pmMode, setPmMode] = useState<'auto' | 'specific' | 'disabled'>('disabled');
   const [pmIdInput, setPmIdInput] = useState('0');
   const [pmAdjustSec, setPmAdjustSec] = useState('3');
@@ -372,7 +376,7 @@ export function App() {
   const handleWeightUnitChange = (nextUnit: WeightUnit) => {
     if (nextUnit === weightUnit) return;
     setWeightInput((prev) => convertWeightInput(prev, weightUnit, nextUnit));
-    setFecBikeWeightInput((prev) => convertWeightInput(prev, weightUnit, nextUnit));
+    setBikeWeightInput((prev) => convertWeightInput(prev, weightUnit, nextUnit));
     setWeightUnit(nextUnit);
     try {
       window.localStorage.setItem('irt-weight-unit', nextUnit);
@@ -384,7 +388,15 @@ export function App() {
   // Sync calibration inputs when device responds
   useEffect(() => {
     if (ant.legacyCal.totalWeightKg !== undefined) {
-      setWeightInput(formatWeightFromKg(ant.legacyCal.totalWeightKg, weightUnit));
+      const unit = weightUnitRef.current;
+      const totalKg = ant.legacyCal.totalWeightKg;
+      const currentBikeKg = parseWeightToKg(bikeWeightRef.current, unit) ?? 0;
+      if (currentBikeKg > 0 && totalKg - currentBikeKg >= 20) {
+        setWeightInput(formatWeightFromKg(totalKg - currentBikeKg, unit));
+      } else {
+        setWeightInput(formatWeightFromKg(totalKg, unit));
+        setBikeWeightInput(formatWeightFromKg(0, unit));
+      }
     }
     if (ant.legacyCal.wheelSizeMm !== undefined) setWheelMm(String(ant.legacyCal.wheelSizeMm));
     if (ant.legacyCal.servoOffset !== undefined) setServoOffset(String(ant.legacyCal.servoOffset));
@@ -392,7 +404,7 @@ export function App() {
     if (ant.legacyCal.rr !== undefined) setRrVal(String(Number(ant.legacyCal.rr.toFixed(6))));
     if (ant.legacyCal.gapOffset !== undefined) setGapOffset(ant.legacyCal.gapOffset.toFixed(2));
     if (ant.legacyCal.settingsFlags !== undefined) setSettingsFlags(ant.legacyCal.settingsFlags);
-  }, [ant.legacyCal, weightUnit]);
+  }, [ant.legacyCal]);
 
   useEffect(() => {
     if (ant.fecSettings) {
@@ -406,7 +418,7 @@ export function App() {
   useEffect(() => {
     if (ant.fecUserConfig) {
       setWeightInput(formatWeightFromKg(ant.fecUserConfig.userWeightKg, weightUnit));
-      setFecBikeWeightInput(formatWeightFromKg(ant.fecUserConfig.bikeWeightKg, weightUnit));
+      setBikeWeightInput(formatWeightFromKg(ant.fecUserConfig.bikeWeightKg, weightUnit));
     }
   }, [ant.fecUserConfig, weightUnit]);
 
@@ -550,8 +562,27 @@ export function App() {
   const basicErr = validateBasicPercent(resInput);
   const gradeErr = validateGradePercent(gradeInput);
 
-  const legacyWeightErr =
-    ant.legacyCal.totalWeightKg !== undefined ? validateTotalWeight(weightInput, weightUnit) : null;
+  const legacyRiderKg = parseWeightToKg(weightInput, weightUnit);
+  const legacyBikeKg = parseWeightToKg(bikeWeightInput, weightUnit);
+  const legacyTotalKg =
+    legacyRiderKg !== undefined && legacyBikeKg !== undefined
+      ? legacyRiderKg + legacyBikeKg
+      : undefined;
+  const legacyRiderWeightErr =
+    ant.legacyCal.totalWeightKg !== undefined
+      ? validateRiderWeight(weightInput, weightUnit)
+      : null;
+  const legacyBikeWeightErr =
+    ant.legacyCal.totalWeightKg !== undefined
+      ? validateBikeWeight(bikeWeightInput, weightUnit)
+      : null;
+  const legacyTotalWeightErr =
+    ant.legacyCal.totalWeightKg !== undefined &&
+    !legacyRiderWeightErr &&
+    !legacyBikeWeightErr &&
+    legacyTotalKg !== undefined
+      ? validateTotalWeight(formatWeightFromKg(legacyTotalKg, weightUnit), weightUnit)
+      : null;
   const legacyWheelErr =
     ant.legacyCal.wheelSizeMm !== undefined ? validateWheelSizeMm(wheelMm) : null;
   const legacyServoOffsetErr =
@@ -568,12 +599,12 @@ export function App() {
 
   const fecUserLoaded = ant.fecUserConfig !== null;
   const fecRiderWeightErr = fecUserLoaded ? validateRiderWeight(weightInput, weightUnit, true) : null;
-  const fecBikeWeightErr = fecUserLoaded ? validateBikeWeight(fecBikeWeightInput, weightUnit, true) : null;
+  const fecBikeWeightErr = fecUserLoaded ? validateBikeWeight(bikeWeightInput, weightUnit, true) : null;
   const fecUserCanWrite =
     fecUserLoaded &&
     !fecRiderWeightErr &&
     !fecBikeWeightErr &&
-    Boolean(weightInput.trim() || fecBikeWeightInput.trim());
+    Boolean(weightInput.trim() || bikeWeightInput.trim());
 
   const fecPaLoaded = ant.fecPowerAdjust !== null;
   const pmIdErr = fecPaLoaded ? validatePmAntId(pmIdInput, pmMode === 'specific') : null;
@@ -1250,14 +1281,14 @@ export function App() {
                 </div>
               </section>
 
-              {/* 2. Servo & Live Telemetry */}
+              {/* 2. Servo & Resistance Mode */}
               <section className="md-card">
                 <div className="md-card-header">
                   <div className="md-card-title-group">
                     <span className="md-card-icon">
                       <SpeedIcon size={22} />
                     </span>
-                    <h2>Servo &amp; Live Telemetry</h2>
+                    <h2>Servo &amp; Resistance Mode</h2>
                   </div>
                   <button
                     type="button"
@@ -1487,14 +1518,14 @@ export function App() {
                 </div>
               </section>
 
-              {/* 3. Firmware & Calibration Read/Write */}
+              {/* 3. Firmware & Calibration */}
               <section className="md-card md-span-2">
                 <div className="md-card-header">
                   <div className="md-card-title-group">
                     <span className="md-card-icon">
                       <MemoryIcon size={22} />
                     </span>
-                    <h2>Firmware &amp; Calibration (Read / Write)</h2>
+                    <h2>Firmware &amp; Calibration</h2>
                   </div>
                   <div className="md-row">
                     <button
@@ -1618,7 +1649,11 @@ export function App() {
                       >
                         <div className="md-row" style={{ justifyContent: 'space-between' }}>
                           <label className="md-field-label">
-                            Total Weight {weightUnit} (Subpage 18)
+                            Rider &amp; Bike Weight {weightUnit} (Subpage 18
+                            {legacyTotalKg !== undefined
+                              ? ` · Total ${formatWeightFromKg(legacyTotalKg, weightUnit)} ${weightUnit}`
+                              : ''}
+                            )
                           </label>
                           <div className="md-row" style={{ gap: 4 }}>
                             <button
@@ -1639,29 +1674,59 @@ export function App() {
                             </button>
                           </div>
                         </div>
-                        <div className="md-field-row">
-                          <input
-                            type="number"
-                            className={`md-input md-input-flex ${legacyWeightErr ? 'invalid' : ''}`}
-                            aria-invalid={legacyWeightErr ? true : undefined}
-                            step={weightUnit === 'lbs' ? '0.1' : '0.01'}
-                            placeholder={weightUnit === 'lbs' ? 'e.g. 187.4' : 'e.g. 85.00'}
-                            value={weightInput}
-                            onChange={(e) => setWeightInput(e.target.value)}
-                          />
+                        <div className="md-row" style={{ alignItems: 'flex-start' }}>
+                          <div className="md-stack" style={{ gap: 4, flex: 1, minWidth: 96 }}>
+                            <span className="md-field-label">Rider Weight ({weightUnit})</span>
+                            <input
+                              type="number"
+                              className={`md-input ${legacyRiderWeightErr ? 'invalid' : ''}`}
+                              aria-invalid={legacyRiderWeightErr ? true : undefined}
+                              step={weightUnit === 'lbs' ? '0.1' : '0.01'}
+                              placeholder={weightUnit === 'lbs' ? 'e.g. 167.5' : 'e.g. 76.00'}
+                              value={weightInput}
+                              onChange={(e) => setWeightInput(e.target.value)}
+                              style={{ width: '100%' }}
+                            />
+                            {legacyRiderWeightErr && (
+                              <span className="md-field-error">{legacyRiderWeightErr}</span>
+                            )}
+                          </div>
+                          <div className="md-stack" style={{ gap: 4, flex: 1, minWidth: 96 }}>
+                            <span className="md-field-label">Bike Weight ({weightUnit})</span>
+                            <input
+                              type="number"
+                              className={`md-input ${legacyBikeWeightErr ? 'invalid' : ''}`}
+                              aria-invalid={legacyBikeWeightErr ? true : undefined}
+                              step={weightUnit === 'lbs' ? '0.1' : '0.01'}
+                              placeholder={weightUnit === 'lbs' ? 'e.g. 19.8' : 'e.g. 9.00'}
+                              value={bikeWeightInput}
+                              onChange={(e) => setBikeWeightInput(e.target.value)}
+                              style={{ width: '100%' }}
+                            />
+                            {legacyBikeWeightErr && (
+                              <span className="md-field-error">{legacyBikeWeightErr}</span>
+                            )}
+                          </div>
                           <button
                             type="button"
                             className="md-btn md-btn-tonal sm"
+                            style={{ marginTop: 20 }}
                             onClick={() => {
-                              const kg = parseWeightToKg(weightInput, weightUnit);
-                              if (kg !== undefined) void ant.writeLegacyWeight(kg);
+                              if (legacyTotalKg !== undefined) void ant.writeLegacyWeight(legacyTotalKg);
                             }}
-                            disabled={legacyWeightErr !== null || parseWeightToKg(weightInput, weightUnit) === undefined}
+                            disabled={
+                              legacyRiderWeightErr !== null ||
+                              legacyBikeWeightErr !== null ||
+                              legacyTotalWeightErr !== null ||
+                              legacyTotalKg === undefined
+                            }
                           >
                             Write
                           </button>
                         </div>
-                        {legacyWeightErr && <span className="md-field-error">{legacyWeightErr}</span>}
+                        {legacyTotalWeightErr && (
+                          <span className="md-field-error">Total: {legacyTotalWeightErr}</span>
+                        )}
                       </fieldset>
 
                       <fieldset
@@ -1960,7 +2025,7 @@ export function App() {
                       </div>
                       <div className="md-row" style={{ alignItems: 'flex-start' }}>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Rider ({weightUnit})</span>
+                          <span className="md-field-label">Rider Weight ({weightUnit})</span>
                           <input
                             type="number"
                             className={`md-input ${fecRiderWeightErr ? 'invalid' : ''}`}
@@ -1976,15 +2041,15 @@ export function App() {
                           )}
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Bike ({weightUnit})</span>
+                          <span className="md-field-label">Bike Weight ({weightUnit})</span>
                           <input
                             type="number"
                             className={`md-input ${fecBikeWeightErr ? 'invalid' : ''}`}
                             aria-invalid={fecBikeWeightErr ? true : undefined}
                             step="0.1"
                             placeholder={`Bike ${weightUnit}`}
-                            value={fecBikeWeightInput}
-                            onChange={(e) => setFecBikeWeightInput(e.target.value)}
+                            value={bikeWeightInput}
+                            onChange={(e) => setBikeWeightInput(e.target.value)}
                             style={{ width: 112 }}
                           />
                           {fecBikeWeightErr && (
@@ -1999,7 +2064,7 @@ export function App() {
                           onClick={() =>
                             void ant.writeFecUserConfig({
                               userWeightKg: parseWeightToKg(weightInput, weightUnit),
-                              bikeWeightKg: parseWeightToKg(fecBikeWeightInput, weightUnit),
+                              bikeWeightKg: parseWeightToKg(bikeWeightInput, weightUnit),
                             })
                           }
                         >

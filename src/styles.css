@@ -2111,21 +2111,23 @@ fieldset.md-field-group:disabled {
 .md-explorer-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
-  font-size: 0.78rem;
+  gap: 10px 16px;
+  font-size: 0.8125rem;
+  font-weight: 500;
   color: var(--md-sys-color-on-surface-variant);
 }
 
 .md-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .md-legend-line {
   display: inline-block;
-  width: 18px;
-  height: 3px;
+  flex-shrink: 0;
+  width: 28px;
+  height: 4px;
   border-radius: 2px;
 }
 
@@ -2134,24 +2136,37 @@ fieldset.md-field-group:disabled {
 }
 
 .md-legend-line.base {
-  border-top: 2px dashed var(--md-sys-color-secondary);
-  height: 0;
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--md-sys-color-secondary) 0 6px,
+    transparent 6px 11px
+  );
 }
 
 .md-legend-line.ceiling {
-  border-top: 2px dashed var(--md-ext-color-warning);
-  height: 0;
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--md-ext-color-warning) 0 11px,
+    transparent 11px 17px
+  );
 }
 
 .md-legend-line.target {
-  border-top: 2px dotted var(--md-sys-color-tertiary);
-  height: 0;
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--md-sys-color-tertiary) 0 4px,
+    transparent 4px 8px
+  );
 }
 
 .md-legend-dot.level {
   display: inline-block;
-  width: 9px;
-  height: 9px;
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
   border-radius: 999px;
   background: var(--md-sys-color-tertiary);
 }
