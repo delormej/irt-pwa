@@ -30,12 +30,26 @@ import {
   isWebBluetoothSupported,
 } from './dfu/nordicLegacyDfu';
 import {
+  describeNrfErrorCode,
+  describeResetReasons,
+  formatBootUptime,
+} from './ant/bootDiagnosticsInfo';
+import {
+  convertSpeedInput,
+  formatDeciMpsSpeed,
+  parseSpeedToDeciMps,
+  SpeedUnit,
+} from './ant/speedUnits';
+import {
   convertWeightInput,
   formatWeightFromKg,
   parseWeightToKg,
   WeightUnit,
 } from './ant/weightUnits';
 import {
+  SERVO_OFFSET_MAX,
+  SERVO_OFFSET_MIN_FEC,
+  SERVO_OFFSET_MIN_LEGACY,
   validateAdjustSeconds,
   validateAverageSeconds,
   validateBasicPercent,
@@ -54,6 +68,7 @@ import {
   validateTotalWeight,
   validateWheelSizeMm,
 } from './ant/settingsValidation';
+import { BootDiagnosticsCard } from './components/BootDiagnosticsCard';
 import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
 import { ServoModelExplorerView } from './components/ServoModelExplorerView';
@@ -195,6 +210,17 @@ function getInitialWeightUnit(): WeightUnit {
   return 'kg';
 }
 
+function getInitialSpeedUnit(): SpeedUnit {
+  if (typeof window === 'undefined') return 'kph';
+  try {
+    const saved = window.localStorage.getItem('irt-speed-unit');
+    if (saved === 'kph' || saved === 'mph') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'kph';
+}
+
 export function App() {
   const ant = useAntDevice();
   const [activeTab, setActiveTab] = useState<NavTab>('bench');
@@ -234,6 +260,7 @@ export function App() {
 
   // Legacy calibration form fields
   const [weightUnit, setWeightUnit] = useState<WeightUnit>(getInitialWeightUnit);
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(getInitialSpeedUnit);
   const [weightInput, setWeightInput] = useState('');
   const [wheelMm, setWheelMm] = useState('');
   const [servoOffset, setServoOffset] = useState('');
@@ -257,7 +284,7 @@ export function App() {
   const [pmAdjustSec, setPmAdjustSec] = useState('3');
   const [pmAverageSec, setPmAverageSec] = useState('3');
   const [pmSmoothing, setPmSmoothing] = useState('4');
-  const [pmMinSpeed, setPmMinSpeed] = useState('0');
+  const [pmMinSpeed, setPmMinSpeed] = useState('0.0');
 
   // Log filter
   const [logFilter, setLogFilter] = useState<'all' | 'tx' | 'irt' | 'pm'>('all');
@@ -385,6 +412,17 @@ export function App() {
     }
   };
 
+  const handleSpeedUnitChange = (nextUnit: SpeedUnit) => {
+    if (nextUnit === speedUnit) return;
+    setPmMinSpeed((prev) => convertSpeedInput(prev, speedUnit, nextUnit));
+    setSpeedUnit(nextUnit);
+    try {
+      window.localStorage.setItem('irt-speed-unit', nextUnit);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   // Sync calibration inputs when device responds
   useEffect(() => {
     if (ant.legacyCal.totalWeightKg !== undefined) {
@@ -436,9 +474,9 @@ export function App() {
       setPmAdjustSec(String(ant.fecPowerAdjust.adjustSeconds));
       setPmAverageSec(String(ant.fecPowerAdjust.averageSeconds));
       setPmSmoothing(String(ant.fecPowerAdjust.servoSmoothingSteps));
-      setPmMinSpeed(String(ant.fecPowerAdjust.minAdjustSpeedMps));
+      setPmMinSpeed(formatDeciMpsSpeed(ant.fecPowerAdjust.minAdjustSpeedMps, speedUnit));
     }
-  }, [ant.fecPowerAdjust]);
+  }, [ant.fecPowerAdjust, speedUnit]);
 
   const isFec = ant.activeDevice?.deviceType === DeviceType.FEC;
 
@@ -586,7 +624,7 @@ export function App() {
   const legacyWheelErr =
     ant.legacyCal.wheelSizeMm !== undefined ? validateWheelSizeMm(wheelMm) : null;
   const legacyServoOffsetErr =
-    ant.legacyCal.servoOffset !== undefined ? validateServoOffset(servoOffset) : null;
+    ant.legacyCal.servoOffset !== undefined ? validateServoOffset(servoOffset, false, true) : null;
   const legacyDragErr = ant.legacyCal.drag !== undefined ? validateDrag(dragVal) : null;
   const legacyRrErr = ant.legacyCal.rr !== undefined ? validateRr(rrVal) : null;
   const legacyGapErr = ant.legacyCal.gapOffset !== undefined ? validateGapOffset(gapOffset) : null;
@@ -594,7 +632,7 @@ export function App() {
   const fecSettingsLoaded = ant.fecSettings !== null;
   const fecDragErr = fecSettingsLoaded ? validateDrag(dragVal, true) : null;
   const fecRrErr = fecSettingsLoaded ? validateRr(rrVal, true) : null;
-  const fecServoOffsetErr = fecSettingsLoaded ? validateServoOffset(servoOffset, true) : null;
+  const fecServoOffsetErr = fecSettingsLoaded ? validateServoOffset(servoOffset, true, false) : null;
   const fecSettingsValid = !fecDragErr && !fecRrErr && !fecServoOffsetErr;
 
   const fecUserLoaded = ant.fecUserConfig !== null;
@@ -611,7 +649,7 @@ export function App() {
   const pmAdjustErr = fecPaLoaded ? validateAdjustSeconds(pmAdjustSec) : null;
   const pmAverageErr = fecPaLoaded ? validateAverageSeconds(pmAverageSec) : null;
   const pmSmoothingErr = fecPaLoaded ? validateSmoothingSteps(pmSmoothing) : null;
-  const pmMinSpeedErr = fecPaLoaded ? validateMinSpeed(pmMinSpeed) : null;
+  const pmMinSpeedErr = fecPaLoaded ? validateMinSpeed(pmMinSpeed, speedUnit) : null;
   const fecPaCanWrite =
     fecPaLoaded && !pmIdErr && !pmAdjustErr && !pmAverageErr && !pmSmoothingErr && !pmMinSpeedErr;
 
@@ -796,22 +834,27 @@ export function App() {
                       ? 'danger'
                       : 'warn'
                   }`}
-                  title={`Boot #${ant.bootDiagnostics.bootCount} · Reason: ${ant.bootDiagnostics.resetReasons.join('+')} (0x${ant.bootDiagnostics.resetReasonMask
-                    .toString(16)
-                    .padStart(2, '0')}) · Error: 0x${ant.bootDiagnostics.lastErrorCode
-                    .toString(16)
-                    .padStart(4, '0')} @ line ${ant.bootDiagnostics.lastLine} · Uptime: ${
-                    ant.bootDiagnostics.uptimeSaturated
-                      ? '≥255s'
-                      : `${ant.bootDiagnostics.uptimeS}s`
-                  }`}
+                  title={`Boot #${ant.bootDiagnostics.bootCount} · ${describeResetReasons(
+                    ant.bootDiagnostics.resetReasonMask,
+                  )
+                    .map((r) => `${r.title} (${r.code})`)
+                    .join(' + ')} · ${
+                    ant.bootDiagnostics.lastErrorCode !== 0 || ant.bootDiagnostics.lastLine !== 0
+                      ? `${describeNrfErrorCode(ant.bootDiagnostics.lastErrorCode).name} (${
+                          describeNrfErrorCode(ant.bootDiagnostics.lastErrorCode).hex
+                        }${ant.bootDiagnostics.lastLine > 0 ? ` @ line ${ant.bootDiagnostics.lastLine}` : ''})`
+                      : 'No firmware fault'
+                  } · Uptime: ${formatBootUptime(
+                    ant.bootDiagnostics.uptimeS,
+                    ant.bootDiagnostics.uptimeSaturated,
+                  )}`}
                 >
                   <WarningIcon size={15} />
                   {ant.rebootDetectedInSession
                     ? 'Rebooted'
                     : `Boot #${ant.bootDiagnostics.bootCount}`}
                   {ant.bootDiagnostics.hasErrorReset
-                    ? ` · Err 0x${ant.bootDiagnostics.lastErrorCode.toString(16).toUpperCase()}`
+                    ? ` · ${describeNrfErrorCode(ant.bootDiagnostics.lastErrorCode).name}`
                     : ''}
                 </span>
               )}
@@ -1604,28 +1647,6 @@ export function App() {
                         : '—'}
                     </div>
                   </div>
-                  {isFec && (
-                    <div className="md-metric">
-                      <div className="md-metric-label">Boot / Diag</div>
-                      <div className="md-metric-value">
-                        {ant.bootDiagnostics
-                          ? `#${ant.bootDiagnostics.bootCount} · ${ant.bootDiagnostics.resetReasons.join('+')} · ${
-                              ant.bootDiagnostics.uptimeSaturated
-                                ? '≥255s'
-                                : `${ant.bootDiagnostics.uptimeS}s`
-                            }${
-                              ant.bootDiagnostics.lastErrorCode !== 0 ||
-                              ant.bootDiagnostics.lastLine !== 0
-                                ? ` · 0x${ant.bootDiagnostics.lastErrorCode
-                                    .toString(16)
-                                    .toUpperCase()
-                                    .padStart(4, '0')}:${ant.bootDiagnostics.lastLine}`
-                                : ''
-                            }`
-                          : '—'}
-                      </div>
-                    </div>
-                  )}
                   {!isFec && (
                     <div className="md-metric">
                       <div className="md-metric-label">Last Error</div>
@@ -1767,25 +1788,30 @@ export function App() {
                         }
                       >
                         <label className="md-field-label">
-                          Servo Offset (Subpage 23 — signed int16)
+                          Servo Offset ({SERVO_OFFSET_MIN_LEGACY}–{SERVO_OFFSET_MAX} · Subpage 23)
                         </label>
                         <div className="md-field-row">
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             className={`md-input md-input-flex ${legacyServoOffsetErr ? 'invalid' : ''}`}
                             aria-invalid={legacyServoOffsetErr ? true : undefined}
-                            min={-2000}
-                            max={2000}
-                            step={1}
-                            placeholder="e.g. 0"
+                            placeholder="0"
                             value={servoOffset}
-                            onChange={(e) => setServoOffset(e.target.value)}
+                            onChange={(e) => {
+                              const cleaned = e.target.value
+                                .replace(/[^0-9-]/g, '')
+                                .replace(/(?!^)-/g, '');
+                              setServoOffset(cleaned);
+                            }}
                           />
                           <button
                             type="button"
                             className="md-btn md-btn-tonal sm"
                             onClick={() => void ant.writeLegacyServoOffset(Number(servoOffset))}
-                            disabled={!servoOffset || legacyServoOffsetErr !== null}
+                            disabled={
+                              !servoOffset || servoOffset === '-' || legacyServoOffsetErr !== null
+                            }
                           >
                             Write
                           </button>
@@ -1958,18 +1984,19 @@ export function App() {
                           {fecRrErr && <span className="md-field-error">{fecRrErr}</span>}
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Servo Offset</span>
+                          <span className="md-field-label">
+                            Servo Offset ({SERVO_OFFSET_MIN_FEC}–{SERVO_OFFSET_MAX})
+                          </span>
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
                             className={`md-input ${fecServoOffsetErr ? 'invalid' : ''}`}
                             aria-invalid={fecServoOffsetErr ? true : undefined}
-                            min={-2000}
-                            max={2000}
-                            step={1}
-                            placeholder="Offset"
+                            placeholder="0"
                             value={servoOffset}
-                            onChange={(e) => setServoOffset(e.target.value)}
-                            style={{ width: 112 }}
+                            onChange={(e) => setServoOffset(e.target.value.replace(/\D+/g, ''))}
+                            style={{ width: 132 }}
                           />
                           {fecServoOffsetErr && (
                             <span className="md-field-error">{fecServoOffsetErr}</span>
@@ -2078,14 +2105,34 @@ export function App() {
                       style={{ gridColumn: '1 / -1' }}
                       disabled={!ant.activeDevice || ant.busy || ant.fecPowerAdjust === null}
                     >
-                      <label className="md-field-label">
-                        FE-C Power Meter Pairing &amp; Adjust (Page 0xF3) —{' '}
-                        {ant.fecPowerAdjust === null
-                          ? 'Select Read All'
-                          : ant.extraInfo?.powerMeterConnected
-                            ? 'PM Connected'
-                            : 'PM Not Connected'}
-                      </label>
+                      <div className="md-row" style={{ justifyContent: 'space-between' }}>
+                        <label className="md-field-label">
+                          FE-C Power Meter Pairing &amp; Adjust (Page 0xF3) —{' '}
+                          {ant.fecPowerAdjust === null
+                            ? 'Select Read All'
+                            : ant.extraInfo?.powerMeterConnected
+                              ? 'PM Connected'
+                              : 'PM Not Connected'}
+                        </label>
+                        <div className="md-row" style={{ gap: 4 }}>
+                          <button
+                            type="button"
+                            className={`md-filter-chip ${speedUnit === 'kph' ? 'selected' : ''}`}
+                            style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                            onClick={() => handleSpeedUnitChange('kph')}
+                          >
+                            kph
+                          </button>
+                          <button
+                            type="button"
+                            className={`md-filter-chip ${speedUnit === 'mph' ? 'selected' : ''}`}
+                            style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                            onClick={() => handleSpeedUnitChange('mph')}
+                          >
+                            mph
+                          </button>
+                        </div>
+                      </div>
                       <div className="md-row">
                         <label className="md-choice-item">
                           <input
@@ -2180,14 +2227,14 @@ export function App() {
                           )}
                         </div>
                         <div className="md-stack" style={{ gap: 4 }}>
-                          <span className="md-field-label">Min Spd (0.1 m/s)</span>
+                          <span className="md-field-label">Min Speed ({speedUnit})</span>
                           <input
                             type="number"
                             className={`md-input ${pmMinSpeedErr ? 'invalid' : ''}`}
                             aria-invalid={pmMinSpeedErr ? true : undefined}
                             min={0}
-                            max={254}
-                            step={1}
+                            max={speedUnit === 'mph' ? 56.8 : 91.4}
+                            step="0.1"
                             value={pmMinSpeed}
                             onChange={(e) => setPmMinSpeed(e.target.value)}
                             style={{ width: 112 }}
@@ -2208,17 +2255,60 @@ export function App() {
                                 : pmMode === 'disabled'
                                   ? 0xffff
                                   : Number(pmIdInput);
+                            const minSpeedDeciMps = parseSpeedToDeciMps(pmMinSpeed, speedUnit);
+                            if (minSpeedDeciMps === undefined) return;
                             void ant.writeFecPowerAdjust({
                               powerMeterId: resolvedId,
                               adjustSeconds: Number(pmAdjustSec),
                               averageSeconds: Number(pmAverageSec),
                               servoSmoothingSteps: Number(pmSmoothing),
-                              minAdjustSpeedMps: Number(pmMinSpeed),
+                              minAdjustSpeedMps: minSpeedDeciMps,
                               persist: persistSettings,
                             });
                           }}
                         >
                           Write 0xF3
+                        </button>
+                      </div>
+                    </fieldset>
+
+                    <fieldset
+                      className="md-field-group"
+                      style={{ gridColumn: '1 / -1' }}
+                      disabled={!ant.activeDevice || ant.busy || ant.fecSettings === null}
+                    >
+                      <label className="md-field-label">
+                        Device Feature Flags (Page 0xF2 — 0x
+                        {settingsFlags.toString(16).toUpperCase().padStart(2, '0')})
+                        {ant.fecSettings === null ? ' — Select Read All' : ''}
+                      </label>
+                      <div className="md-choice-grid md-choice-grid-detailed">
+                        {SETTINGS_OPTIONS.map((opt) => (
+                          <label className="md-choice-item md-choice-item-detailed" key={opt.bit}>
+                            <input
+                              type="checkbox"
+                              checked={(settingsFlags & opt.bit) !== 0}
+                              onChange={() => toggleSettingBit(opt.bit)}
+                            />
+                            <span className="md-choice-copy">
+                              <span className="md-choice-title">{opt.label}</span>
+                              <span className="md-choice-desc">{opt.description}</span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="md-row">
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled sm"
+                          onClick={() =>
+                            void ant.writeFecSettings({
+                              settingsFlags,
+                              persist: persistSettings,
+                            })
+                          }
+                        >
+                          Write Flags (0xF2)
                         </button>
                       </div>
                     </fieldset>
@@ -2231,7 +2321,15 @@ export function App() {
                 onClose={() => setShowSettingsRef(false)}
               />
 
-              {/* 4. Firmware Update (BLE DFU — Bootloader v1.3+) */}
+              {/* 4. Boot & System Diagnostics (Page 0xF4) */}
+              <BootDiagnosticsCard
+                bootDiagnostics={ant.bootDiagnostics}
+                rebootDetectedInSession={ant.rebootDetectedInSession}
+                isFec={isFec}
+                connected={Boolean(ant.activeDevice)}
+              />
+
+              {/* 5. Firmware Update (BLE DFU — Bootloader v1.3+) */}
               <section className="md-card md-span-2">
                 <div className="md-card-header">
                   <div className="md-card-title-group">

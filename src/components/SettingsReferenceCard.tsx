@@ -40,7 +40,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
     whereFound: 'FE-C IRT Settings (0xF2)',
     source: 'manual',
     sourceDetail: 'Set manually at factory or when servicing the servo',
-    defaultUnit: '0 (whole number)',
+    defaultUnit: '0–500 (whole number, default 0)',
     description:
       'Fine-tunes the mechanical starting position of the magnet arm so that servo commands align accurately with the magnet travel range.',
   },
@@ -120,14 +120,14 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
     whereFound: 'Power Meter Pairing (0xF3)',
     source: 'manual',
     sourceDetail: 'Set manually',
-    defaultUnit: '40 = 4.0 m/s (~9.0 mph)',
+    defaultUnit: '14.4 kph / 8.9 mph (40 × 0.1 m/s)',
     description:
-      'Safety cutoff speed (in tenths of a meter per second). Below this speed in target-power or simulation mode, the magnet backs all the way off so the rollers do not stall.',
+      'Safety cutoff speed (stored in tenths of a meter per second on the roller, entered in kph or mph). Below this speed in target-power or simulation mode, the magnet backs all the way off so the rollers do not stall.',
   },
   {
     id: 'settings_flags',
     name: 'Device Feature Flags',
-    whereFound: 'Bike Power (Subpage 17)',
+    whereFound: 'FE-C IRT Settings (0xF2) / Subpage 17',
     source: 'manual',
     sourceDetail: 'Toggled manually',
     defaultUnit: 'Checkboxes',

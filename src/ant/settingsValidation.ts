@@ -1,3 +1,4 @@
+import { formatDeciMpsSpeed, parseSpeedToDeciMps, SpeedUnit } from './speedUnits';
 import { formatWeightFromKg, parseWeightToKg, WeightUnit } from './weightUnits';
 
 export interface RangeSpec {
@@ -49,10 +50,18 @@ export function validateRr(raw: string, allowEmpty = false): string | null {
   });
 }
 
-export function validateServoOffset(raw: string, allowEmpty = false): string | null {
+export const SERVO_OFFSET_MIN_LEGACY = -100;
+export const SERVO_OFFSET_MIN_FEC = 0;
+export const SERVO_OFFSET_MAX = 500;
+
+export function validateServoOffset(
+  raw: string,
+  allowEmpty = false,
+  allowNegative = false,
+): string | null {
   return validateNumberField(raw, {
-    min: -2000,
-    max: 2000,
+    min: allowNegative ? SERVO_OFFSET_MIN_LEGACY : SERVO_OFFSET_MIN_FEC,
+    max: SERVO_OFFSET_MAX,
     integer: true,
     allowEmpty,
   });
@@ -142,12 +151,20 @@ export function validateSmoothingSteps(raw: string): string | null {
   });
 }
 
-export function validateMinSpeed(raw: string): string | null {
-  return validateNumberField(raw, {
-    min: 0,
-    max: 254,
-    integer: true,
-  });
+export function validateMinSpeed(raw: string, unit: SpeedUnit): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 'Required';
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) {
+    return 'Enter a valid number';
+  }
+  const deciMps = parseSpeedToDeciMps(trimmed, unit);
+  if (deciMps === undefined || num < 0 || deciMps < 0 || deciMps > 254) {
+    return `Must be 0–${formatDeciMpsSpeed(254, unit)} ${unit}`;
+  }
+  return null;
 }
 
 export function validateServoPosition(val: number): string | null {

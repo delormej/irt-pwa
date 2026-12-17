@@ -32,10 +32,16 @@ describe('settingsValidation', () => {
   });
 
   it('validates servo offset, gap offset, and wheel size', () => {
+    expect(validateServoOffset('0')).toBeNull();
     expect(validateServoOffset('40')).toBeNull();
-    expect(validateServoOffset('-500')).toBeNull();
+    expect(validateServoOffset('500')).toBeNull();
+    expect(validateServoOffset('-1')).not.toBeNull();
+    expect(validateServoOffset('501')).not.toBeNull();
     expect(validateServoOffset('12.5')).not.toBeNull();
-    expect(validateServoOffset('2500')).not.toBeNull();
+    // Legacy Subpage 23 allows signed offsets down to -100
+    expect(validateServoOffset('-50', false, true)).toBeNull();
+    expect(validateServoOffset('-100', false, true)).toBeNull();
+    expect(validateServoOffset('-101', false, true)).not.toBeNull();
 
     expect(validateGapOffset('0')).toBeNull();
     expect(validateGapOffset('-250')).not.toBeNull();
@@ -77,8 +83,14 @@ describe('settingsValidation', () => {
     expect(validateSmoothingSteps('21')).not.toBeNull();
     expect(validateSmoothingSteps('3.5')).not.toBeNull();
 
-    expect(validateMinSpeed('40')).toBeNull();
-    expect(validateMinSpeed('255')).not.toBeNull();
+    expect(validateMinSpeed('0', 'kph')).toBeNull();
+    expect(validateMinSpeed('14.4', 'kph')).toBeNull();
+    expect(validateMinSpeed('91.4', 'kph')).toBeNull();
+    expect(validateMinSpeed('95', 'kph')).not.toBeNull();
+    expect(validateMinSpeed('-1', 'kph')).not.toBeNull();
+    expect(validateMinSpeed('9.0', 'mph')).toBeNull();
+    expect(validateMinSpeed('56.8', 'mph')).toBeNull();
+    expect(validateMinSpeed('60', 'mph')).not.toBeNull();
   });
 
   it('validates bench control inputs', () => {

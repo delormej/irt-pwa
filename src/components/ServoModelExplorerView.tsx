@@ -1661,7 +1661,7 @@ export function ServoModelExplorerView({
         next.adjustSeconds = fecPowerAdjust.adjustSeconds;
         next.averageSeconds = fecPowerAdjust.averageSeconds;
         next.smoothingSteps = fecPowerAdjust.servoSmoothingSteps;
-        next.minAdjustSpeedMps = fecPowerAdjust.minAdjustSpeedMps;
+        next.minAdjustSpeedMps = fecPowerAdjust.minAdjustSpeedMps / 10;
       }
       return next;
     });
