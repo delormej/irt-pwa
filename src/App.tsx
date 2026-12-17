@@ -6,7 +6,6 @@ import {
   DeviceType,
   RESISTANCE_MODE_LABELS,
   SERVO_LIMITS,
-  SettingsBit,
 } from './ant/irtProtocol';
 import { ANT_CHANNEL_POWER_METER } from './ant/webusbAnt';
 import {
@@ -49,7 +48,6 @@ import {
 import {
   SERVO_OFFSET_MAX,
   SERVO_OFFSET_MIN_FEC,
-  SERVO_OFFSET_MIN_LEGACY,
   validateAdjustSeconds,
   validateAverageSeconds,
   validateBasicPercent,
@@ -65,7 +63,6 @@ import {
   validateServoOffset,
   validateServoPosition,
   validateSmoothingSteps,
-  validateTotalWeight,
   validateWheelSizeMm,
 } from './ant/settingsValidation';
 import { BootDiagnosticsCard } from './components/BootDiagnosticsCard';
@@ -114,7 +111,7 @@ function getSignalInfo(device: {
       device.rssiDbm >= -55 ? 4 : device.rssiDbm >= -68 ? 3 : device.rssiDbm >= -80 ? 2 : 1;
     return {
       level,
-      title: `Signal strength: ${device.rssiDbm} dBm`,
+      title: `Scan signal: ${device.rssiDbm} dBm`,
     };
   }
   if (device.rssiAgc !== undefined) {
@@ -124,49 +121,11 @@ function getSignalInfo(device: {
     const tier = level === 4 ? 'Strong' : level === 3 ? 'Good' : level === 2 ? 'Fair' : 'Weak';
     return {
       level,
-      title: `${tier} signal (AGC ${device.rssiAgc.toFixed(1)})`,
+      title: `${tier} scan signal (AGC ${device.rssiAgc.toFixed(1)})`,
     };
   }
   return null;
 }
-
-const SETTINGS_OPTIONS = [
-  {
-    bit: SettingsBit.ACCELEROMETER_SLEEP,
-    label: 'Accel Sleep',
-    description: 'Puts the rollers to sleep automatically when no motion is detected.',
-  },
-  {
-    bit: SettingsBit.BLUETOOTH_ENABLED,
-    label: 'Bluetooth LE',
-    description: 'Enables Bluetooth for phone/tablet apps and wireless firmware updates.',
-  },
-  {
-    bit: SettingsBit.ANT_REMOTE_ENABLED,
-    label: 'ANT Remote',
-    description: 'Enables the ANT+ remote channel for wireless handlebar resistance buttons.',
-  },
-  {
-    bit: SettingsBit.ANT_BIKE_POWER_ENABLED,
-    label: 'ANT Bike Power',
-    description: 'Broadcasts power over the standard ANT+ Bike Power channel.',
-  },
-  {
-    bit: SettingsBit.ANT_FEC_ENABLED,
-    label: 'ANT FE-C',
-    description: 'Enables interactive ANT+ FE-C trainer control for apps like Zwift and Garmin.',
-  },
-  {
-    bit: SettingsBit.ANT_EXTRA_INFO_ENABLED,
-    label: 'Extra Info Page',
-    description: 'Sends extra Inside Ride telemetry (servo position, flywheel ticks, temperature).',
-  },
-  {
-    bit: SettingsBit.ANT_BIKE_SPEED_ENABLED,
-    label: 'ANT Bike Speed',
-    description: 'Broadcasts speed and distance on a separate ANT+ Bike Speed channel.',
-  },
-];
 
 type NavTab = 'ride' | 'calibration' | 'explorer' | 'bench';
 type ThemeMode = 'dark' | 'light';
@@ -187,6 +146,13 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; title: string 
   },
   { id: 'bench', label: 'Bench & Settings', shortLabel: 'Bench', title: 'Bench & Settings' },
 ];
+
+const WHEEL_SIZE_PRESETS = [
+  { label: '700×23c', mm: 2096 },
+  { label: '700×25c', mm: 2105 },
+  { label: '700×28c', mm: 2136 },
+  { label: '700×32c', mm: 2155 },
+] as const;
 
 function getInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
@@ -221,6 +187,14 @@ function getInitialSpeedUnit(): SpeedUnit {
   return 'kph';
 }
 
+function clampSliderValue(raw: string, min: number, max: number, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
 export function App() {
   const ant = useAntDevice();
   const [activeTab, setActiveTab] = useState<NavTab>('bench');
@@ -247,18 +221,25 @@ export function App() {
 
   // Manual connect fields
   const [manualId, setManualId] = useState('0');
-  const [manualType, setManualType] = useState<number>(DeviceType.BIKE_POWER);
   const [manualPmId, setManualPmId] = useState('0');
   const [showAllDevices, setShowAllDevices] = useState(false);
 
   // Servo & trainer mode controls
-  const [trainerMode, setTrainerMode] = useState<'servo' | 'erg' | 'resistance' | 'grade'>('servo');
+  const [trainerMode, setTrainerMode] = useState<'erg' | 'resistance' | 'grade'>('erg');
+  const liveRollerMode: 'erg' | 'resistance' | 'grade' | null =
+    ant.extraInfo?.resistanceMode === 2
+      ? 'erg'
+      : ant.extraInfo?.resistanceMode === 0
+        ? 'resistance'
+        : ant.extraInfo?.resistanceMode === 3
+          ? 'grade'
+          : null;
   const [servoInput, setServoInput] = useState<number>(SERVO_LIMITS.PARKED_OFF);
   const [resInput, setResInput] = useState('25');
   const [powerInput, setPowerInput] = useState('200');
   const [gradeInput, setGradeInput] = useState('3.0');
 
-  // Legacy calibration form fields
+  // Calibration & user profile form fields
   const [weightUnit, setWeightUnit] = useState<WeightUnit>(getInitialWeightUnit);
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(getInitialSpeedUnit);
   const [weightInput, setWeightInput] = useState('');
@@ -266,8 +247,7 @@ export function App() {
   const [servoOffset, setServoOffset] = useState('');
   const [dragVal, setDragVal] = useState('');
   const [rrVal, setRrVal] = useState('');
-  const [gapOffset, setGapOffset] = useState('');
-  const [settingsFlags, setSettingsFlags] = useState(0);
+  const [gapOffset, setGapOffset] = useState('0');
   const [persistSettings, setPersistSettings] = useState(true);
   const [showSettingsRef, setShowSettingsRef] = useState(false);
 
@@ -275,10 +255,6 @@ export function App() {
   const [bikeWeightInput, setBikeWeightInput] = useState(() =>
     formatWeightFromKg(9.0, getInitialWeightUnit()),
   );
-  const bikeWeightRef = useRef(bikeWeightInput);
-  bikeWeightRef.current = bikeWeightInput;
-  const weightUnitRef = useRef(weightUnit);
-  weightUnitRef.current = weightUnit;
   const [pmMode, setPmMode] = useState<'auto' | 'specific' | 'disabled'>('disabled');
   const [pmIdInput, setPmIdInput] = useState('0');
   const [pmAdjustSec, setPmAdjustSec] = useState('3');
@@ -425,31 +401,10 @@ export function App() {
 
   // Sync calibration inputs when device responds
   useEffect(() => {
-    if (ant.legacyCal.totalWeightKg !== undefined) {
-      const unit = weightUnitRef.current;
-      const totalKg = ant.legacyCal.totalWeightKg;
-      const currentBikeKg = parseWeightToKg(bikeWeightRef.current, unit) ?? 0;
-      if (currentBikeKg > 0 && totalKg - currentBikeKg >= 20) {
-        setWeightInput(formatWeightFromKg(totalKg - currentBikeKg, unit));
-      } else {
-        setWeightInput(formatWeightFromKg(totalKg, unit));
-        setBikeWeightInput(formatWeightFromKg(0, unit));
-      }
-    }
-    if (ant.legacyCal.wheelSizeMm !== undefined) setWheelMm(String(ant.legacyCal.wheelSizeMm));
-    if (ant.legacyCal.servoOffset !== undefined) setServoOffset(String(ant.legacyCal.servoOffset));
-    if (ant.legacyCal.drag !== undefined) setDragVal(String(Number(ant.legacyCal.drag.toFixed(6))));
-    if (ant.legacyCal.rr !== undefined) setRrVal(String(Number(ant.legacyCal.rr.toFixed(6))));
-    if (ant.legacyCal.gapOffset !== undefined) setGapOffset(ant.legacyCal.gapOffset.toFixed(2));
-    if (ant.legacyCal.settingsFlags !== undefined) setSettingsFlags(ant.legacyCal.settingsFlags);
-  }, [ant.legacyCal]);
-
-  useEffect(() => {
     if (ant.fecSettings) {
       setDragVal(String(ant.fecSettings.drag));
       setRrVal(String(ant.fecSettings.rr));
       setServoOffset(String(ant.fecSettings.servoOffset));
-      setSettingsFlags(ant.fecSettings.settingsFlags);
     }
   }, [ant.fecSettings]);
 
@@ -457,6 +412,9 @@ export function App() {
     if (ant.fecUserConfig) {
       setWeightInput(formatWeightFromKg(ant.fecUserConfig.userWeightKg, weightUnit));
       setBikeWeightInput(formatWeightFromKg(ant.fecUserConfig.bikeWeightKg, weightUnit));
+      if (ant.fecUserConfig.wheelSizeMm !== undefined) {
+        setWheelMm(String(ant.fecUserConfig.wheelSizeMm));
+      }
     }
   }, [ant.fecUserConfig, weightUnit]);
 
@@ -478,26 +436,19 @@ export function App() {
     }
   }, [ant.fecPowerAdjust, speedUnit]);
 
-  const isFec = ant.activeDevice?.deviceType === DeviceType.FEC;
-
   const hasSettingsToBackup = Boolean(
-    ant.activeDevice &&
-      (isFec
-        ? ant.fecSettings || ant.fecUserConfig || ant.fecPowerAdjust
-        : Object.keys(ant.legacyCal).length > 0),
+    ant.activeDevice && (ant.fecSettings || ant.fecUserConfig || ant.fecPowerAdjust),
   );
 
   const handleBackupSettings = () => {
     if (!ant.activeDevice) return;
     const backup = buildSettingsBackup({
       deviceId: ant.activeDevice.deviceId,
-      deviceType: ant.activeDevice.deviceType,
       productInfo: ant.productInfo,
       manufacturerInfo: ant.manufacturerInfo,
       fecSettings: ant.fecSettings,
       fecUserConfig: ant.fecUserConfig,
       fecPowerAdjust: ant.fecPowerAdjust,
-      legacyCal: ant.legacyCal,
     });
     const json = JSON.stringify(backup, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
@@ -600,49 +551,28 @@ export function App() {
   const basicErr = validateBasicPercent(resInput);
   const gradeErr = validateGradePercent(gradeInput);
 
-  const legacyRiderKg = parseWeightToKg(weightInput, weightUnit);
-  const legacyBikeKg = parseWeightToKg(bikeWeightInput, weightUnit);
-  const legacyTotalKg =
-    legacyRiderKg !== undefined && legacyBikeKg !== undefined
-      ? legacyRiderKg + legacyBikeKg
-      : undefined;
-  const legacyRiderWeightErr =
-    ant.legacyCal.totalWeightKg !== undefined
-      ? validateRiderWeight(weightInput, weightUnit)
-      : null;
-  const legacyBikeWeightErr =
-    ant.legacyCal.totalWeightKg !== undefined
-      ? validateBikeWeight(bikeWeightInput, weightUnit)
-      : null;
-  const legacyTotalWeightErr =
-    ant.legacyCal.totalWeightKg !== undefined &&
-    !legacyRiderWeightErr &&
-    !legacyBikeWeightErr &&
-    legacyTotalKg !== undefined
-      ? validateTotalWeight(formatWeightFromKg(legacyTotalKg, weightUnit), weightUnit)
-      : null;
-  const legacyWheelErr =
-    ant.legacyCal.wheelSizeMm !== undefined ? validateWheelSizeMm(wheelMm) : null;
-  const legacyServoOffsetErr =
-    ant.legacyCal.servoOffset !== undefined ? validateServoOffset(servoOffset, false, true) : null;
-  const legacyDragErr = ant.legacyCal.drag !== undefined ? validateDrag(dragVal) : null;
-  const legacyRrErr = ant.legacyCal.rr !== undefined ? validateRr(rrVal) : null;
-  const legacyGapErr = ant.legacyCal.gapOffset !== undefined ? validateGapOffset(gapOffset) : null;
-
   const fecSettingsLoaded = ant.fecSettings !== null;
   const fecDragErr = fecSettingsLoaded ? validateDrag(dragVal, true) : null;
   const fecRrErr = fecSettingsLoaded ? validateRr(rrVal, true) : null;
-  const fecServoOffsetErr = fecSettingsLoaded ? validateServoOffset(servoOffset, true, false) : null;
+  const fecServoOffsetErr = fecSettingsLoaded ? validateServoOffset(servoOffset, true) : null;
   const fecSettingsValid = !fecDragErr && !fecRrErr && !fecServoOffsetErr;
 
   const fecUserLoaded = ant.fecUserConfig !== null;
   const fecRiderWeightErr = fecUserLoaded ? validateRiderWeight(weightInput, weightUnit, true) : null;
   const fecBikeWeightErr = fecUserLoaded ? validateBikeWeight(bikeWeightInput, weightUnit, true) : null;
+  const fecWheelErr = fecUserLoaded ? validateWheelSizeMm(wheelMm, true) : null;
   const fecUserCanWrite =
     fecUserLoaded &&
     !fecRiderWeightErr &&
     !fecBikeWeightErr &&
-    Boolean(weightInput.trim() || bikeWeightInput.trim());
+    !fecWheelErr &&
+    Boolean(weightInput.trim() || bikeWeightInput.trim() || wheelMm.trim());
+
+  const fecGapErr = ant.activeDevice ? validateGapOffset(gapOffset) : null;
+  const fecGapStrengthPct =
+    gapOffset.trim() !== '' && Number.isFinite(Number(gapOffset))
+      ? (100 + Number(gapOffset) * 0.1).toFixed(1)
+      : '100.0';
 
   const fecPaLoaded = ant.fecPowerAdjust !== null;
   const pmIdErr = fecPaLoaded ? validatePmAntId(pmIdInput, pmMode === 'specific') : null;
@@ -661,9 +591,8 @@ export function App() {
         entry.channel !== ANT_CHANNEL_POWER_METER &&
         (entry.direction === 'TX' ||
           entry.page === AntPage.IRT_EXTRA_INFO ||
-          entry.page === AntPage.IRT_EXTRA_INFO_LEGACY ||
-          entry.page === AntPage.GET_SET_PARAM ||
           entry.page === AntPage.IRT_SETTINGS ||
+          entry.page === AntPage.IRT_POWER_ADJUST ||
           entry.page === AntPage.IRT_DIAGNOSTICS ||
           entry.page === AntPage.PRODUCT_INFO ||
           entry.page === AntPage.MANUFACTURER_INFO ||
@@ -672,10 +601,6 @@ export function App() {
     }
     return true;
   });
-
-  const toggleSettingBit = (bit: number) => {
-    setSettingsFlags((prev) => prev ^ bit);
-  };
 
   const renderNavIcon = (id: NavTab) => {
     if (id === 'ride') return <BikeIcon size={22} />;
@@ -992,7 +917,7 @@ export function App() {
               extraInfo={ant.extraInfo}
               telemetry={ant.telemetry}
               onMoveServo={async (pos) => {
-                setTrainerMode('servo');
+                setTrainerMode('resistance');
                 setServoInput(pos);
                 await ant.moveServo(pos);
               }}
@@ -1011,7 +936,7 @@ export function App() {
               telemetry={ant.telemetry}
               rideSamples={ant.rideSamples}
               rideStats={ant.rideStats}
-              trainerMode={trainerMode}
+              trainerMode={liveRollerMode}
               ergWatts={Number(powerInput) || 0}
               gradePct={Number(gradeInput) || 0}
               basicPct={Number(resInput) || 0}
@@ -1035,7 +960,7 @@ export function App() {
                 await ant.setBasicResistance(p);
               }}
               onMoveServo={async (pos) => {
-                setTrainerMode('servo');
+                setTrainerMode('resistance');
                 setServoInput(pos);
                 await ant.moveServo(pos);
               }}
@@ -1045,7 +970,6 @@ export function App() {
               activeDevice={ant.activeDevice}
               extraInfo={ant.extraInfo}
               telemetry={ant.telemetry}
-              legacyCal={ant.legacyCal}
               fecSettings={ant.fecSettings}
               fecUserConfig={ant.fecUserConfig}
               fecPowerAdjust={ant.fecPowerAdjust}
@@ -1138,19 +1062,21 @@ export function App() {
                               <span className="md-list-supporting">
                                 {DEVICE_TYPE_LABELS[d.deviceType] ??
                                   `0x${d.deviceType.toString(16)}`}
-                                {(() => {
-                                  const sig = getSignalInfo(d);
-                                  if (!sig) return null;
-                                  return (
-                                    <span
-                                      className={`md-signal-badge level-${sig.level}`}
-                                      title={sig.title}
-                                      aria-label={sig.title}
-                                    >
-                                      <SignalBarsIcon level={sig.level} size={15} />
-                                    </span>
-                                  );
-                                })()}
+                                {!isSelectedRoller &&
+                                  !isSelectedPm &&
+                                  (() => {
+                                    const sig = getSignalInfo(d);
+                                    if (!sig) return null;
+                                    return (
+                                      <span
+                                        className={`md-signal-badge level-${sig.level}`}
+                                        title={sig.title}
+                                        aria-label={sig.title}
+                                      >
+                                        <SignalBarsIcon level={sig.level} size={15} />
+                                      </span>
+                                    );
+                                  })()}
                               </span>
                             </div>
                           </div>
@@ -1169,7 +1095,7 @@ export function App() {
                                   <button
                                     type="button"
                                     className="md-btn md-btn-filled sm"
-                                    onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                                    onClick={() => void ant.connectDevice(d.deviceId)}
                                     disabled={ant.busy}
                                   >
                                     Reconnect
@@ -1222,11 +1148,11 @@ export function App() {
                             </div>
                           ) : (
                             <div className="md-row">
-                              {!ant.activeDevice && (
+                              {d.deviceType === DeviceType.FEC && !ant.activeDevice && (
                                 <button
                                   type="button"
                                   className="md-btn md-btn-filled sm"
-                                  onClick={() => void ant.connectDevice(d.deviceId, d.deviceType)}
+                                  onClick={() => void ant.connectDevice(d.deviceId)}
                                   disabled={ant.busy}
                                 >
                                   Connect Roller
@@ -1252,7 +1178,7 @@ export function App() {
                 </div>
 
                 <div className="md-field-group">
-                  <span className="md-field-label">Direct Connect Roller</span>
+                  <span className="md-field-label">Direct Connect FE-C Roller (0x11)</span>
                   <div className="md-field-row">
                     <input
                       type="number"
@@ -1260,28 +1186,20 @@ export function App() {
                       value={manualId}
                       onChange={(e) => setManualId(e.target.value)}
                       placeholder="ID (0=any)"
-                      style={{ width: 112 }}
+                      style={{ width: 120 }}
                     />
-                    <select
-                      className="md-select"
-                      value={manualType}
-                      onChange={(e) => setManualType(Number(e.target.value))}
-                    >
-                      <option value={DeviceType.BIKE_POWER}>Bike Power (0x0B)</option>
-                      <option value={DeviceType.FEC}>FE-C (0x11)</option>
-                    </select>
                     <button
                       type="button"
                       className="md-btn md-btn-tonal sm"
-                      onClick={() => void ant.connectDevice(Number(manualId) || 0, manualType)}
+                      onClick={() => void ant.connectDevice(Number(manualId) || 0)}
                       disabled={!ant.stickConnected || ant.busy || Boolean(ant.activeDevice)}
                       title={
                         ant.activeDevice
                           ? 'Disconnect the current roller before connecting another'
-                          : undefined
+                          : 'Connect to an ANT+ FE-C roller'
                       }
                     >
-                      Connect
+                      Connect Roller
                     </button>
                   </div>
                 </div>
@@ -1375,108 +1293,102 @@ export function App() {
                 </div>
 
                 <div className="md-field-group">
-                  <span className="md-field-label">Trainer Mode</span>
+                  <span className="md-field-label">Direct Servo Position</span>
+                  <input
+                    type="range"
+                    className="md-slider"
+                    min={SERVO_LIMITS.MAX_RESISTANCE}
+                    max={SERVO_LIMITS.PARKED_OFF}
+                    step={10}
+                    value={Math.min(
+                      SERVO_LIMITS.PARKED_OFF,
+                      Math.max(SERVO_LIMITS.MAX_RESISTANCE, servoInput),
+                    )}
+                    onChange={(e) => setServoInput(Number(e.target.value))}
+                    aria-label="Servo target position"
+                  />
+                  <div className="md-row">
+                    <input
+                      type="number"
+                      className={`md-input ${servoErr ? 'invalid' : ''}`}
+                      aria-invalid={servoErr ? true : undefined}
+                      min={699}
+                      max={2107}
+                      value={servoInput}
+                      onChange={(e) => setServoInput(Number(e.target.value))}
+                      style={{ width: 108 }}
+                    />
+                    <button
+                      type="button"
+                      className="md-btn md-btn-filled"
+                      onClick={() => void ant.moveServo(servoInput)}
+                      disabled={!ant.activeDevice || ant.busy || servoErr !== null}
+                    >
+                      Move Servo
+                    </button>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={() => {
+                        setServoInput(SERVO_LIMITS.MAX_RESISTANCE);
+                        void ant.moveServo(SERVO_LIMITS.MAX_RESISTANCE);
+                      }}
+                      disabled={!ant.activeDevice || ant.busy}
+                    >
+                      800 (Max)
+                    </button>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={() => {
+                        setServoInput(SERVO_LIMITS.MIN_RESISTANCE);
+                        void ant.moveServo(SERVO_LIMITS.MIN_RESISTANCE);
+                      }}
+                      disabled={!ant.activeDevice || ant.busy}
+                    >
+                      1600 (Min)
+                    </button>
+                    <button
+                      type="button"
+                      className="md-btn md-btn-outlined sm"
+                      onClick={() => {
+                        setServoInput(SERVO_LIMITS.PARKED_OFF);
+                        void ant.moveServo(SERVO_LIMITS.PARKED_OFF);
+                      }}
+                      disabled={!ant.activeDevice || ant.busy}
+                    >
+                      2000 (Park)
+                    </button>
+                  </div>
+                  {servoErr && <span className="md-field-error">{servoErr}</span>}
+                </div>
+
+                <div className="md-field-group">
+                  <span className="md-field-label">Set Trainer Mode</span>
                   <div className="md-segmented" role="group" aria-label="Trainer control mode">
                     {(
                       [
-                        ['servo', 'Direct Servo'],
                         ['erg', 'ERG (W)'],
                         ['resistance', 'Basic (%)'],
                         ['grade', 'Grade (%)'],
                       ] as const
                     ).map(([mode, label]) => {
                       const selected = trainerMode === mode;
+                      const isLive = liveRollerMode === mode;
                       return (
                         <button
                           key={mode}
                           type="button"
                           className={`md-segmented-btn ${selected ? 'selected' : ''}`}
                           onClick={() => setTrainerMode(mode)}
-                          disabled={mode !== 'servo' && !isFec}
-                          title={
-                            mode !== 'servo' && !isFec
-                              ? 'Requires FE-C (0x11) connection'
-                              : undefined
-                          }
+                          title={isLive ? `${label} is currently active on the roller` : `Show ${label} controls`}
                         >
-                          {selected && <CheckIcon size={16} />}
+                          {isLive && <CheckIcon size={16} />}
                           {label}
                         </button>
                       );
                     })}
                   </div>
-
-                  {trainerMode === 'servo' && (
-                    <>
-                      <input
-                        type="range"
-                        className="md-slider"
-                        min={SERVO_LIMITS.MAX_RESISTANCE}
-                        max={SERVO_LIMITS.PARKED_OFF}
-                        step={10}
-                        value={Math.min(
-                          SERVO_LIMITS.PARKED_OFF,
-                          Math.max(SERVO_LIMITS.MAX_RESISTANCE, servoInput),
-                        )}
-                        onChange={(e) => setServoInput(Number(e.target.value))}
-                        aria-label="Servo target position"
-                      />
-                      <div className="md-row">
-                        <input
-                          type="number"
-                          className={`md-input ${servoErr ? 'invalid' : ''}`}
-                          aria-invalid={servoErr ? true : undefined}
-                          min={699}
-                          max={2107}
-                          value={servoInput}
-                          onChange={(e) => setServoInput(Number(e.target.value))}
-                          style={{ width: 108 }}
-                        />
-                        <button
-                          type="button"
-                          className="md-btn md-btn-filled"
-                          onClick={() => void ant.moveServo(servoInput)}
-                          disabled={!ant.activeDevice || ant.busy || servoErr !== null}
-                        >
-                          Move Servo
-                        </button>
-                        <button
-                          type="button"
-                          className="md-btn md-btn-tonal sm"
-                          onClick={() => {
-                            setServoInput(SERVO_LIMITS.MAX_RESISTANCE);
-                            void ant.moveServo(SERVO_LIMITS.MAX_RESISTANCE);
-                          }}
-                          disabled={!ant.activeDevice || ant.busy}
-                        >
-                          800 (Max)
-                        </button>
-                        <button
-                          type="button"
-                          className="md-btn md-btn-tonal sm"
-                          onClick={() => {
-                            setServoInput(SERVO_LIMITS.MIN_RESISTANCE);
-                            void ant.moveServo(SERVO_LIMITS.MIN_RESISTANCE);
-                          }}
-                          disabled={!ant.activeDevice || ant.busy}
-                        >
-                          1600 (Min)
-                        </button>
-                        <button
-                          type="button"
-                          className="md-btn md-btn-outlined sm"
-                          onClick={() => {
-                            setServoInput(SERVO_LIMITS.PARKED_OFF);
-                            void ant.moveServo(SERVO_LIMITS.PARKED_OFF);
-                          }}
-                          disabled={!ant.activeDevice || ant.busy}
-                        >
-                          2000 (Park)
-                        </button>
-                      </div>
-                      {servoErr && <span className="md-field-error">{servoErr}</span>}
-                    </>
-                  )}
 
                   {trainerMode === 'erg' && (
                     <div className="md-stack" style={{ gap: 4 }}>
@@ -1647,305 +1559,9 @@ export function App() {
                         : '—'}
                     </div>
                   </div>
-                  {!isFec && (
-                    <div className="md-metric">
-                      <div className="md-metric-label">Last Error</div>
-                      <div className="md-metric-value">
-                        {ant.legacyCal.lastError !== undefined ? ant.legacyCal.lastError : '—'}
-                      </div>
-                    </div>
-                  )}
                 </div>
 
-                {!isFec ? (
-                  <>
-                    <div className="md-form-grid">
-                      <fieldset
-                        className="md-field-group"
-                        disabled={
-                          !ant.activeDevice ||
-                          ant.busy ||
-                          ant.legacyCal.totalWeightKg === undefined
-                        }
-                      >
-                        <div className="md-row" style={{ justifyContent: 'space-between' }}>
-                          <label className="md-field-label">
-                            Rider &amp; Bike Weight {weightUnit} (Subpage 18
-                            {legacyTotalKg !== undefined
-                              ? ` · Total ${formatWeightFromKg(legacyTotalKg, weightUnit)} ${weightUnit}`
-                              : ''}
-                            )
-                          </label>
-                          <div className="md-row" style={{ gap: 4 }}>
-                            <button
-                              type="button"
-                              className={`md-filter-chip ${weightUnit === 'kg' ? 'selected' : ''}`}
-                              style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
-                              onClick={() => handleWeightUnitChange('kg')}
-                            >
-                              kg
-                            </button>
-                            <button
-                              type="button"
-                              className={`md-filter-chip ${weightUnit === 'lbs' ? 'selected' : ''}`}
-                              style={{ minHeight: 26, padding: '0 8px', fontSize: '0.75rem' }}
-                              onClick={() => handleWeightUnitChange('lbs')}
-                            >
-                              lbs
-                            </button>
-                          </div>
-                        </div>
-                        <div className="md-row" style={{ alignItems: 'flex-start' }}>
-                          <div className="md-stack" style={{ gap: 4, flex: 1, minWidth: 96 }}>
-                            <span className="md-field-label">Rider Weight ({weightUnit})</span>
-                            <input
-                              type="number"
-                              className={`md-input ${legacyRiderWeightErr ? 'invalid' : ''}`}
-                              aria-invalid={legacyRiderWeightErr ? true : undefined}
-                              step={weightUnit === 'lbs' ? '0.1' : '0.01'}
-                              placeholder={weightUnit === 'lbs' ? 'e.g. 167.5' : 'e.g. 76.00'}
-                              value={weightInput}
-                              onChange={(e) => setWeightInput(e.target.value)}
-                              style={{ width: '100%' }}
-                            />
-                            {legacyRiderWeightErr && (
-                              <span className="md-field-error">{legacyRiderWeightErr}</span>
-                            )}
-                          </div>
-                          <div className="md-stack" style={{ gap: 4, flex: 1, minWidth: 96 }}>
-                            <span className="md-field-label">Bike Weight ({weightUnit})</span>
-                            <input
-                              type="number"
-                              className={`md-input ${legacyBikeWeightErr ? 'invalid' : ''}`}
-                              aria-invalid={legacyBikeWeightErr ? true : undefined}
-                              step={weightUnit === 'lbs' ? '0.1' : '0.01'}
-                              placeholder={weightUnit === 'lbs' ? 'e.g. 19.8' : 'e.g. 9.00'}
-                              value={bikeWeightInput}
-                              onChange={(e) => setBikeWeightInput(e.target.value)}
-                              style={{ width: '100%' }}
-                            />
-                            {legacyBikeWeightErr && (
-                              <span className="md-field-error">{legacyBikeWeightErr}</span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            style={{ marginTop: 20 }}
-                            onClick={() => {
-                              if (legacyTotalKg !== undefined) void ant.writeLegacyWeight(legacyTotalKg);
-                            }}
-                            disabled={
-                              legacyRiderWeightErr !== null ||
-                              legacyBikeWeightErr !== null ||
-                              legacyTotalWeightErr !== null ||
-                              legacyTotalKg === undefined
-                            }
-                          >
-                            Write
-                          </button>
-                        </div>
-                        {legacyTotalWeightErr && (
-                          <span className="md-field-error">Total: {legacyTotalWeightErr}</span>
-                        )}
-                      </fieldset>
-
-                      <fieldset
-                        className="md-field-group"
-                        disabled={
-                          !ant.activeDevice || ant.busy || ant.legacyCal.wheelSizeMm === undefined
-                        }
-                      >
-                        <label className="md-field-label">Wheel Size mm (Subpage 19)</label>
-                        <div className="md-field-row">
-                          <input
-                            type="number"
-                            className={`md-input md-input-flex ${legacyWheelErr ? 'invalid' : ''}`}
-                            aria-invalid={legacyWheelErr ? true : undefined}
-                            min={1000}
-                            max={3000}
-                            step={1}
-                            placeholder="e.g. 2096"
-                            value={wheelMm}
-                            onChange={(e) => setWheelMm(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            onClick={() => void ant.writeLegacyWheelSize(Number(wheelMm))}
-                            disabled={!wheelMm || legacyWheelErr !== null}
-                          >
-                            Write
-                          </button>
-                        </div>
-                        {legacyWheelErr && <span className="md-field-error">{legacyWheelErr}</span>}
-                      </fieldset>
-
-                      <fieldset
-                        className="md-field-group"
-                        disabled={
-                          !ant.activeDevice || ant.busy || ant.legacyCal.servoOffset === undefined
-                        }
-                      >
-                        <label className="md-field-label">
-                          Servo Offset ({SERVO_OFFSET_MIN_LEGACY}–{SERVO_OFFSET_MAX} · Subpage 23)
-                        </label>
-                        <div className="md-field-row">
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            className={`md-input md-input-flex ${legacyServoOffsetErr ? 'invalid' : ''}`}
-                            aria-invalid={legacyServoOffsetErr ? true : undefined}
-                            placeholder="0"
-                            value={servoOffset}
-                            onChange={(e) => {
-                              const cleaned = e.target.value
-                                .replace(/[^0-9-]/g, '')
-                                .replace(/(?!^)-/g, '');
-                              setServoOffset(cleaned);
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            onClick={() => void ant.writeLegacyServoOffset(Number(servoOffset))}
-                            disabled={
-                              !servoOffset || servoOffset === '-' || legacyServoOffsetErr !== null
-                            }
-                          >
-                            Write
-                          </button>
-                        </div>
-                        {legacyServoOffsetErr && <span className="md-field-error">{legacyServoOffsetErr}</span>}
-                      </fieldset>
-
-                      <fieldset
-                        className="md-field-group"
-                        disabled={!ant.activeDevice || ant.busy || ant.legacyCal.drag === undefined}
-                      >
-                        <label className="md-field-label">
-                          Drag Coeff (Subpage 30 — float32)
-                        </label>
-                        <div className="md-field-row">
-                          <input
-                            type="number"
-                            className={`md-input md-input-flex ${legacyDragErr ? 'invalid' : ''}`}
-                            aria-invalid={legacyDragErr ? true : undefined}
-                            step="0.0001"
-                            placeholder="e.g. 0.015728"
-                            value={dragVal}
-                            onChange={(e) => setDragVal(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            onClick={() => void ant.writeLegacyDrag(Number(dragVal))}
-                            disabled={!dragVal || legacyDragErr !== null}
-                          >
-                            Write
-                          </button>
-                        </div>
-                        {legacyDragErr && <span className="md-field-error">{legacyDragErr}</span>}
-                      </fieldset>
-
-                      <fieldset
-                        className="md-field-group"
-                        disabled={!ant.activeDevice || ant.busy || ant.legacyCal.rr === undefined}
-                      >
-                        <label className="md-field-label">
-                          Rolling Resistance RR (Subpage 31 — float32)
-                        </label>
-                        <div className="md-field-row">
-                          <input
-                            type="number"
-                            className={`md-input md-input-flex ${legacyRrErr ? 'invalid' : ''}`}
-                            aria-invalid={legacyRrErr ? true : undefined}
-                            step="0.0001"
-                            placeholder="e.g. 15.018"
-                            value={rrVal}
-                            onChange={(e) => setRrVal(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            onClick={() => void ant.writeLegacyRr(Number(rrVal))}
-                            disabled={!rrVal || legacyRrErr !== null}
-                          >
-                            Write
-                          </button>
-                        </div>
-                        {legacyRrErr && <span className="md-field-error">{legacyRrErr}</span>}
-                      </fieldset>
-
-                      <fieldset
-                        className="md-field-group"
-                        disabled={
-                          !ant.activeDevice || ant.busy || ant.legacyCal.gapOffset === undefined
-                        }
-                      >
-                        <label className="md-field-label">Magnet Gap Offset (Subpage 32)</label>
-                        <div className="md-field-row">
-                          <input
-                            type="number"
-                            className={`md-input md-input-flex ${legacyGapErr ? 'invalid' : ''}`}
-                            aria-invalid={legacyGapErr ? true : undefined}
-                            step="0.01"
-                            placeholder="e.g. 0.00"
-                            value={gapOffset}
-                            onChange={(e) => setGapOffset(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="md-btn md-btn-tonal sm"
-                            onClick={() => void ant.writeLegacyGapOffset(Number(gapOffset))}
-                            disabled={!gapOffset || legacyGapErr !== null}
-                          >
-                            Write
-                          </button>
-                        </div>
-                        {legacyGapErr && <span className="md-field-error">{legacyGapErr}</span>}
-                      </fieldset>
-                    </div>
-
-                    <fieldset
-                      className="md-field-group"
-                      disabled={
-                        !ant.activeDevice || ant.busy || ant.legacyCal.settingsFlags === undefined
-                      }
-                    >
-                      <label className="md-field-label">
-                        Settings Flags (Subpage 17 — 0x{settingsFlags.toString(16).toUpperCase()})
-                      </label>
-                      <div className="md-choice-grid md-choice-grid-detailed">
-                        {SETTINGS_OPTIONS.map((opt) => (
-                          <label className="md-choice-item md-choice-item-detailed" key={opt.bit}>
-                            <input
-                              type="checkbox"
-                              checked={(settingsFlags & opt.bit) !== 0}
-                              onChange={() => toggleSettingBit(opt.bit)}
-                            />
-                            <span className="md-choice-copy">
-                              <span className="md-choice-title">{opt.label}</span>
-                              <span className="md-choice-desc">{opt.description}</span>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                      <div className="md-row">
-                        <button
-                          type="button"
-                          className="md-btn md-btn-filled sm"
-                          onClick={() =>
-                            void ant.writeLegacySettings(settingsFlags, persistSettings)
-                          }
-                        >
-                          Write Settings
-                        </button>
-                      </div>
-                    </fieldset>
-                  </>
-                ) : (
-                  <div className="md-form-grid">
+                <div className="md-form-grid">
                     <fieldset
                       className="md-field-group"
                       disabled={!ant.activeDevice || ant.busy || ant.fecSettings === null}
@@ -1954,8 +1570,8 @@ export function App() {
                         FE-C IRT Settings (Page 0xF2)
                         {ant.fecSettings === null ? ' — Select Read All' : ''}
                       </label>
-                      <div className="md-row" style={{ alignItems: 'flex-start' }}>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                      <div className="md-cal-slider-grid">
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Drag</span>
                           <input
                             type="number"
@@ -1965,11 +1581,21 @@ export function App() {
                             placeholder="Drag"
                             value={dragVal}
                             onChange={(e) => setDragVal(e.target.value)}
-                            style={{ width: 108 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={0.004}
+                            max={0.035}
+                            step={0.0005}
+                            value={clampSliderValue(dragVal, 0.004, 0.035, 0.015728)}
+                            onChange={(e) => setDragVal(Number(e.target.value).toFixed(4))}
+                            aria-label="Drag coefficient slider"
                           />
                           {fecDragErr && <span className="md-field-error">{fecDragErr}</span>}
                         </div>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">RR</span>
                           <input
                             type="number"
@@ -1979,11 +1605,21 @@ export function App() {
                             placeholder="RR"
                             value={rrVal}
                             onChange={(e) => setRrVal(e.target.value)}
-                            style={{ width: 108 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={5}
+                            max={30}
+                            step={0.25}
+                            value={clampSliderValue(rrVal, 5, 30, 15.018)}
+                            onChange={(e) => setRrVal(Number(e.target.value).toFixed(2))}
+                            aria-label="Rolling resistance slider"
                           />
                           {fecRrErr && <span className="md-field-error">{fecRrErr}</span>}
                         </div>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">
                             Servo Offset ({SERVO_OFFSET_MIN_FEC}–{SERVO_OFFSET_MAX})
                           </span>
@@ -1996,23 +1632,40 @@ export function App() {
                             placeholder="0"
                             value={servoOffset}
                             onChange={(e) => setServoOffset(e.target.value.replace(/\D+/g, ''))}
-                            style={{ width: 132 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={SERVO_OFFSET_MIN_FEC}
+                            max={SERVO_OFFSET_MAX}
+                            step={1}
+                            value={clampSliderValue(
+                              servoOffset,
+                              SERVO_OFFSET_MIN_FEC,
+                              SERVO_OFFSET_MAX,
+                              0,
+                            )}
+                            onChange={(e) =>
+                              setServoOffset(String(Math.round(Number(e.target.value))))
+                            }
+                            aria-label="Servo offset slider"
                           />
                           {fecServoOffsetErr && (
                             <span className="md-field-error">{fecServoOffsetErr}</span>
                           )}
                         </div>
+                      </div>
+                      <div className="md-row">
                         <button
                           type="button"
                           className="md-btn md-btn-filled sm"
-                          style={{ marginTop: 20 }}
                           disabled={!fecSettingsValid}
                           onClick={() =>
                             void ant.writeFecSettings({
                               drag: dragVal.trim() ? Number(dragVal) : undefined,
                               rr: rrVal.trim() ? Number(rrVal) : undefined,
                               servoOffset: servoOffset.trim() ? Number(servoOffset) : undefined,
-                              settingsFlags,
                               persist: persistSettings,
                             })
                           }
@@ -2050,8 +1703,8 @@ export function App() {
                           </button>
                         </div>
                       </div>
-                      <div className="md-row" style={{ alignItems: 'flex-start' }}>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                      <div className="md-cal-slider-grid">
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Rider Weight ({weightUnit})</span>
                           <input
                             type="number"
@@ -2061,13 +1714,34 @@ export function App() {
                             placeholder={`Rider ${weightUnit}`}
                             value={weightInput}
                             onChange={(e) => setWeightInput(e.target.value)}
-                            style={{ width: 112 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={weightUnit === 'lbs' ? 75 : 35}
+                            max={weightUnit === 'lbs' ? 330 : 150}
+                            step={weightUnit === 'lbs' ? 1 : 0.5}
+                            value={clampSliderValue(
+                              weightInput,
+                              weightUnit === 'lbs' ? 75 : 35,
+                              weightUnit === 'lbs' ? 330 : 150,
+                              weightUnit === 'lbs' ? 165 : 75,
+                            )}
+                            onChange={(e) =>
+                              setWeightInput(
+                                weightUnit === 'lbs'
+                                  ? String(Math.round(Number(e.target.value)))
+                                  : Number(e.target.value).toFixed(1),
+                              )
+                            }
+                            aria-label={`Rider weight slider (${weightUnit})`}
                           />
                           {fecRiderWeightErr && (
                             <span className="md-field-error">{fecRiderWeightErr}</span>
                           )}
                         </div>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Bike Weight ({weightUnit})</span>
                           <input
                             type="number"
@@ -2077,27 +1751,171 @@ export function App() {
                             placeholder={`Bike ${weightUnit}`}
                             value={bikeWeightInput}
                             onChange={(e) => setBikeWeightInput(e.target.value)}
-                            style={{ width: 112 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={0}
+                            max={weightUnit === 'lbs' ? 55 : 25}
+                            step={weightUnit === 'lbs' ? 0.2 : 0.1}
+                            value={clampSliderValue(
+                              bikeWeightInput,
+                              0,
+                              weightUnit === 'lbs' ? 55 : 25,
+                              weightUnit === 'lbs' ? 20 : 9,
+                            )}
+                            onChange={(e) =>
+                              setBikeWeightInput(Number(e.target.value).toFixed(1))
+                            }
+                            aria-label={`Bike weight slider (${weightUnit})`}
                           />
                           {fecBikeWeightErr && (
                             <span className="md-field-error">{fecBikeWeightErr}</span>
                           )}
                         </div>
+                        <div className="md-cal-slider-item">
+                          <span className="md-field-label md-field-label-with-tip">
+                            <span>Wheel Size (mm)</span>
+                            <span
+                              className="md-tooltip-wrap"
+                              tabIndex={0}
+                              role="button"
+                              aria-label="Wheel size guidance"
+                              aria-describedby="wheel-size-tooltip"
+                            >
+                              <InfoIcon size={15} />
+                              <span
+                                id="wheel-size-tooltip"
+                                role="tooltip"
+                                className="md-tooltip-card"
+                              >
+                                <strong>Outer tire circumference (1 wheel revolution)</strong>
+                                <span>
+                                  700c is a 622 mm rim — add tire height and multiply by &pi; to
+                                  get circumference in mm:
+                                </span>
+                                <span className="md-tooltip-list">
+                                  <span>700×23c → 2096</span>
+                                  <span>700×25c → 2105</span>
+                                  <span>700×28c → 2136</span>
+                                  <span>700×30c → 2145</span>
+                                  <span>700×32c → 2155</span>
+                                  <span>700×35c → 2168</span>
+                                  <span>650b×42 → 2110</span>
+                                  <span>29″×2.1″ → 2288</span>
+                                </span>
+                                <span>
+                                  For exact accuracy, roll the bike one full valve-to-valve
+                                  revolution and measure the distance in mm.
+                                </span>
+                              </span>
+                            </span>
+                          </span>
+                          <input
+                            type="number"
+                            className={`md-input ${fecWheelErr ? 'invalid' : ''}`}
+                            aria-invalid={fecWheelErr ? true : undefined}
+                            min={1000}
+                            max={3000}
+                            step={1}
+                            placeholder="e.g. 2105 (700×25c)"
+                            value={wheelMm}
+                            onChange={(e) => setWheelMm(e.target.value)}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={1000}
+                            max={3000}
+                            step={1}
+                            value={clampSliderValue(wheelMm, 1000, 3000, 2105)}
+                            onChange={(e) => setWheelMm(String(Math.round(Number(e.target.value))))}
+                            aria-label="Wheel size slider (mm)"
+                          />
+                          <span className="md-field-hint">
+                            Circumference (1 rev). Common 700c road:
+                          </span>
+                          <div className="md-preset-chips" role="group" aria-label="Common 700c wheel sizes">
+                            {WHEEL_SIZE_PRESETS.map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                className={`md-filter-chip md-preset-chip ${
+                                  wheelMm.trim() === String(preset.mm) ? 'selected' : ''
+                                }`}
+                                title={`Set ${preset.label} (${preset.mm} mm)`}
+                                onClick={() => setWheelMm(String(preset.mm))}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                          {fecWheelErr && <span className="md-field-error">{fecWheelErr}</span>}
+                        </div>
+                      </div>
+                      <div className="md-row">
                         <button
                           type="button"
                           className="md-btn md-btn-filled sm"
-                          style={{ marginTop: 20 }}
                           disabled={!fecUserCanWrite}
                           onClick={() =>
                             void ant.writeFecUserConfig({
                               userWeightKg: parseWeightToKg(weightInput, weightUnit),
                               bikeWeightKg: parseWeightToKg(bikeWeightInput, weightUnit),
+                              wheelSizeMm: wheelMm.trim() ? Number(wheelMm) : undefined,
                             })
                           }
                         >
                           Write 0x37
                         </button>
                       </div>
+                    </fieldset>
+
+                    <fieldset
+                      className="md-field-group"
+                      disabled={!ant.activeDevice || ant.busy}
+                    >
+                      <label className="md-field-label">
+                        Magnet Gap Offset (Page 0xF0 / 0x67 · {fecGapStrengthPct}% strength)
+                      </label>
+                      <div className="md-field-row">
+                        <input
+                          type="number"
+                          className={`md-input md-input-flex ${fecGapErr ? 'invalid' : ''}`}
+                          aria-invalid={fecGapErr ? true : undefined}
+                          min={-200}
+                          max={200}
+                          step={1}
+                          placeholder="0 (0.1% steps)"
+                          value={gapOffset}
+                          onChange={(e) => setGapOffset(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="md-btn md-btn-filled sm"
+                          onClick={() => void ant.writeFecGapOffset(Number(gapOffset))}
+                          disabled={!gapOffset.trim() || fecGapErr !== null}
+                        >
+                          Write Gap Offset
+                        </button>
+                      </div>
+                      <input
+                        type="range"
+                        className="md-slider"
+                        min={-200}
+                        max={200}
+                        step={1}
+                        value={clampSliderValue(gapOffset, -200, 200, 0)}
+                        onChange={(e) => setGapOffset(String(Math.round(Number(e.target.value))))}
+                        aria-label="Magnet gap offset slider (0.1% steps)"
+                      />
+                      <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                        0 = 100.0% nominal strength, ±10 = ±1.0% (persists to flash immediately;
+                        write-only on v2.0.x).
+                      </span>
+                      {fecGapErr && <span className="md-field-error">{fecGapErr}</span>}
                     </fieldset>
 
                     <fieldset
@@ -2178,8 +1996,8 @@ export function App() {
                           Disabled (65535)
                         </label>
                       </div>
-                      <div className="md-row" style={{ alignItems: 'flex-start' }}>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                      <div className="md-cal-slider-grid">
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Adjust (s)</span>
                           <input
                             type="number"
@@ -2190,11 +2008,23 @@ export function App() {
                             step={1}
                             value={pmAdjustSec}
                             onChange={(e) => setPmAdjustSec(e.target.value)}
-                            style={{ width: 92 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={0}
+                            max={30}
+                            step={1}
+                            value={clampSliderValue(pmAdjustSec, 0, 30, 3)}
+                            onChange={(e) =>
+                              setPmAdjustSec(String(Math.round(Number(e.target.value))))
+                            }
+                            aria-label="Power adjust interval slider (seconds)"
                           />
                           {pmAdjustErr && <span className="md-field-error">{pmAdjustErr}</span>}
                         </div>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Average (1–4 s)</span>
                           <input
                             type="number"
@@ -2205,11 +2035,23 @@ export function App() {
                             step={1}
                             value={pmAverageSec}
                             onChange={(e) => setPmAverageSec(e.target.value)}
-                            style={{ width: 108 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={1}
+                            max={4}
+                            step={1}
+                            value={clampSliderValue(pmAverageSec, 1, 4, 3)}
+                            onChange={(e) =>
+                              setPmAverageSec(String(Math.round(Number(e.target.value))))
+                            }
+                            aria-label="Power averaging window slider (seconds)"
                           />
                           {pmAverageErr && <span className="md-field-error">{pmAverageErr}</span>}
                         </div>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Smoothing (0–20)</span>
                           <input
                             type="number"
@@ -2220,13 +2062,25 @@ export function App() {
                             step={1}
                             value={pmSmoothing}
                             onChange={(e) => setPmSmoothing(e.target.value)}
-                            style={{ width: 112 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={0}
+                            max={20}
+                            step={1}
+                            value={clampSliderValue(pmSmoothing, 0, 20, 5)}
+                            onChange={(e) =>
+                              setPmSmoothing(String(Math.round(Number(e.target.value))))
+                            }
+                            aria-label="Servo smoothing steps slider"
                           />
                           {pmSmoothingErr && (
                             <span className="md-field-error">{pmSmoothingErr}</span>
                           )}
                         </div>
-                        <div className="md-stack" style={{ gap: 4 }}>
+                        <div className="md-cal-slider-item">
                           <span className="md-field-label">Min Speed ({speedUnit})</span>
                           <input
                             type="number"
@@ -2237,16 +2091,32 @@ export function App() {
                             step="0.1"
                             value={pmMinSpeed}
                             onChange={(e) => setPmMinSpeed(e.target.value)}
-                            style={{ width: 112 }}
+                            style={{ width: '100%' }}
+                          />
+                          <input
+                            type="range"
+                            className="md-slider"
+                            min={0}
+                            max={speedUnit === 'mph' ? 20 : 32}
+                            step={0.5}
+                            value={clampSliderValue(
+                              pmMinSpeed,
+                              0,
+                              speedUnit === 'mph' ? 20 : 32,
+                              speedUnit === 'mph' ? 9.0 : 14.4,
+                            )}
+                            onChange={(e) => setPmMinSpeed(Number(e.target.value).toFixed(1))}
+                            aria-label={`Minimum adjust speed slider (${speedUnit})`}
                           />
                           {pmMinSpeedErr && (
                             <span className="md-field-error">{pmMinSpeedErr}</span>
                           )}
                         </div>
+                      </div>
+                      <div className="md-row">
                         <button
                           type="button"
                           className="md-btn md-btn-filled sm"
-                          style={{ marginTop: 20 }}
                           disabled={!fecPaCanWrite}
                           onClick={() => {
                             const resolvedId =
@@ -2271,49 +2141,7 @@ export function App() {
                         </button>
                       </div>
                     </fieldset>
-
-                    <fieldset
-                      className="md-field-group"
-                      style={{ gridColumn: '1 / -1' }}
-                      disabled={!ant.activeDevice || ant.busy || ant.fecSettings === null}
-                    >
-                      <label className="md-field-label">
-                        Device Feature Flags (Page 0xF2 — 0x
-                        {settingsFlags.toString(16).toUpperCase().padStart(2, '0')})
-                        {ant.fecSettings === null ? ' — Select Read All' : ''}
-                      </label>
-                      <div className="md-choice-grid md-choice-grid-detailed">
-                        {SETTINGS_OPTIONS.map((opt) => (
-                          <label className="md-choice-item md-choice-item-detailed" key={opt.bit}>
-                            <input
-                              type="checkbox"
-                              checked={(settingsFlags & opt.bit) !== 0}
-                              onChange={() => toggleSettingBit(opt.bit)}
-                            />
-                            <span className="md-choice-copy">
-                              <span className="md-choice-title">{opt.label}</span>
-                              <span className="md-choice-desc">{opt.description}</span>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                      <div className="md-row">
-                        <button
-                          type="button"
-                          className="md-btn md-btn-filled sm"
-                          onClick={() =>
-                            void ant.writeFecSettings({
-                              settingsFlags,
-                              persist: persistSettings,
-                            })
-                          }
-                        >
-                          Write Flags (0xF2)
-                        </button>
-                      </div>
-                    </fieldset>
                   </div>
-                )}
               </section>
 
               <SettingsReferenceModal
@@ -2325,8 +2153,6 @@ export function App() {
               <BootDiagnosticsCard
                 bootDiagnostics={ant.bootDiagnostics}
                 rebootDetectedInSession={ant.rebootDetectedInSession}
-                isFec={isFec}
-                connected={Boolean(ant.activeDevice)}
               />
 
               {/* 5. Firmware Update (BLE DFU — Bootloader v1.3+) */}

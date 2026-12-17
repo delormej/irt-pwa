@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import {
   BikePowerTelemetry,
-  DeviceType,
   IrtExtraInfo,
   RESISTANCE_MODE_LABELS,
   SERVO_LIMITS,
@@ -41,7 +40,7 @@ interface RideViewProps {
   telemetry: TrainerTelemetry;
   rideSamples: RideSample[];
   rideStats: RideStats;
-  trainerMode: 'servo' | 'erg' | 'resistance' | 'grade';
+  trainerMode: 'erg' | 'resistance' | 'grade' | null;
   ergWatts: number;
   gradePct: number;
   basicPct: number;
@@ -84,7 +83,6 @@ export function RideView({
   const [showSpeed, setShowSpeed] = useState(true);
   const [showServo, setShowServo] = useState(true);
 
-  const isFec = activeDevice?.deviceType === DeviceType.FEC;
   const speedMph = telemetry.speedMps !== undefined ? telemetry.speedMps * MPS_TO_MPH : null;
   const speedKph = telemetry.speedMps !== undefined ? telemetry.speedMps * 3.6 : null;
   const distMiles = rideStats.distanceMeters * METERS_TO_MILES;
@@ -267,15 +265,11 @@ export function RideView({
             </span>
             <h2>Quick Resistance Controls</h2>
           </div>
-          <span className="md-muted">
-            {isFec ? 'FE-C active (ERG / Grade / Basic / Servo)' : 'Bike Power mode (Direct Servo)'}
-          </span>
+          <span className="md-muted">FE-C active (ERG / Grade / Basic / Servo)</span>
         </div>
 
         <div className="md-form-grid">
-          {isFec && (
-            <>
-              <div className="md-field-group">
+          <div className="md-field-group">
                 <label className="md-field-label">
                   ERG Target Power (Watts){trainerMode === 'erg' ? ' · Active' : ''}
                 </label>
@@ -406,8 +400,6 @@ export function RideView({
                   </button>
                 </div>
               </div>
-            </>
-          )}
 
           <div className="md-field-group">
             <label className="md-field-label">Quick Servo Stops</label>

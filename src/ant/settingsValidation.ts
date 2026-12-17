@@ -50,17 +50,12 @@ export function validateRr(raw: string, allowEmpty = false): string | null {
   });
 }
 
-export const SERVO_OFFSET_MIN_LEGACY = -100;
 export const SERVO_OFFSET_MIN_FEC = 0;
 export const SERVO_OFFSET_MAX = 500;
 
-export function validateServoOffset(
-  raw: string,
-  allowEmpty = false,
-  allowNegative = false,
-): string | null {
+export function validateServoOffset(raw: string, allowEmpty = false): string | null {
   return validateNumberField(raw, {
-    min: allowNegative ? SERVO_OFFSET_MIN_LEGACY : SERVO_OFFSET_MIN_FEC,
+    min: SERVO_OFFSET_MIN_FEC,
     max: SERVO_OFFSET_MAX,
     integer: true,
     allowEmpty,
@@ -71,14 +66,16 @@ export function validateGapOffset(raw: string): string | null {
   return validateNumberField(raw, {
     min: -200,
     max: 200,
+    integer: true,
   });
 }
 
-export function validateWheelSizeMm(raw: string): string | null {
+export function validateWheelSizeMm(raw: string, allowEmpty = false): string | null {
   return validateNumberField(raw, {
     min: 1000,
     max: 3000,
     integer: true,
+    allowEmpty,
     unit: 'mm',
   });
 }

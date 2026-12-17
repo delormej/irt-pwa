@@ -4,7 +4,6 @@ import {
   FecPowerAdjustSettings,
   FecUserConfig,
   IrtExtraInfo,
-  LegacyCalibrationState,
   TrainerTelemetry,
 } from '../ant/irtProtocol';
 import { formatWeightFromKg, WeightUnit } from '../ant/weightUnits';
@@ -97,7 +96,6 @@ export interface ServoModelExplorerViewProps {
   activeDevice: ActiveDevice | null;
   extraInfo: IrtExtraInfo | null;
   telemetry: TrainerTelemetry;
-  legacyCal: LegacyCalibrationState;
   fecSettings: FecIrtSettings | null;
   fecUserConfig: FecUserConfig | null;
   fecPowerAdjust: FecPowerAdjustSettings | null;
@@ -1663,7 +1661,6 @@ export function ServoModelExplorerView({
   activeDevice,
   extraInfo,
   telemetry,
-  legacyCal,
   fecSettings,
   fecUserConfig,
   fecPowerAdjust,
@@ -1682,16 +1679,7 @@ export function ServoModelExplorerView({
   const [showLiveOverlay, setShowLiveOverlay] = useState<boolean>(true);
   const [loadedBanner, setLoadedBanner] = useState<string | null>(null);
 
-  const hasConnectedSettings = Boolean(
-    fecSettings ||
-      fecUserConfig ||
-      fecPowerAdjust ||
-      legacyCal.drag !== undefined ||
-      legacyCal.rr !== undefined ||
-      legacyCal.gapOffset !== undefined ||
-      legacyCal.servoOffset !== undefined ||
-      legacyCal.totalWeightKg !== undefined,
-  );
+  const hasConnectedSettings = Boolean(fecSettings || fecUserConfig || fecPowerAdjust);
 
   const handleLoadConnectedSettings = () => {
     setSettings((prev) => {
@@ -1700,18 +1688,9 @@ export function ServoModelExplorerView({
         if (fecSettings.drag > 0) next.drag = fecSettings.drag;
         if (fecSettings.rr > 0) next.rr = fecSettings.rr;
         next.servoOffset = fecSettings.servoOffset;
-      } else {
-        if (legacyCal.drag !== undefined && legacyCal.drag > 0) next.drag = legacyCal.drag;
-        if (legacyCal.rr !== undefined && legacyCal.rr > 0) next.rr = legacyCal.rr;
-        if (legacyCal.servoOffset !== undefined) next.servoOffset = legacyCal.servoOffset;
-      }
-      if (legacyCal.gapOffset !== undefined) {
-        next.gapOffset = legacyCal.gapOffset;
       }
       if (fecUserConfig) {
         next.totalWeightKg = clamp(fecUserConfig.userWeightKg + fecUserConfig.bikeWeightKg, 20, 250);
-      } else if (legacyCal.totalWeightKg !== undefined) {
-        next.totalWeightKg = clamp(legacyCal.totalWeightKg, 20, 250);
       }
       if (fecPowerAdjust) {
         next.adjustSeconds = fecPowerAdjust.adjustSeconds;

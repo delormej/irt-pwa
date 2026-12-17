@@ -19,7 +19,6 @@ import {
   FecIrtSettings,
   FecPowerAdjustSettings,
   FecUserConfig,
-  LegacyCalibrationState,
   ManufacturerInfo,
   ProductInfo,
   decodeBatteryStatus,
@@ -29,7 +28,6 @@ import {
   decodeFecPowerAdjust,
   decodeFecUserConfig,
   decodeIrtExtraInfo,
-  decodeLegacyGetSetSubpage,
   decodeManufacturerInfo,
   decodeProductInfo,
   decodeTrainerTelemetry,
@@ -54,7 +52,6 @@ export interface SessionMetadata {
   fecSettings: FecIrtSettings | null;
   fecUserConfig: FecUserConfig | null;
   fecPowerAdjust: FecPowerAdjustSettings | null;
-  legacyCal: LegacyCalibrationState;
   bootDiagnostics?: BootDiagnostics | null;
 }
 
@@ -71,7 +68,6 @@ export interface SessionStartRecord {
   fecSettings?: FecIrtSettings;
   fecUserConfig?: FecUserConfig;
   fecPowerAdjust?: FecPowerAdjustSettings;
-  legacyCal?: LegacyCalibrationState;
   bootDiagnostics?: BootDiagnostics;
 }
 
@@ -88,7 +84,6 @@ export interface SessionMetaRecord {
   fecSettings?: FecIrtSettings;
   fecUserConfig?: FecUserConfig;
   fecPowerAdjust?: FecPowerAdjustSettings;
-  legacyCal?: LegacyCalibrationState;
   bootDiagnostics?: BootDiagnostics;
 }
 
@@ -202,7 +197,7 @@ export function decodeAntPacketForLog(
       }
     }
 
-    if (page === AntPage.IRT_EXTRA_INFO || page === AntPage.IRT_EXTRA_INFO_LEGACY) {
+    if (page === AntPage.IRT_EXTRA_INFO) {
       return stripUndefined(decodeIrtExtraInfo(data) as unknown as Record<string, unknown>);
     }
     if (page === AntPage.PRODUCT_INFO) {
@@ -225,12 +220,6 @@ export function decodeAntPacketForLog(
     }
     if (page === AntPage.IRT_DIAGNOSTICS && source !== 'power_meter') {
       return stripUndefined(decodeBootDiagnostics(data) as unknown as Record<string, unknown>);
-    }
-    if (page === AntPage.GET_SET_PARAM) {
-      const cal = decodeLegacyGetSetSubpage(data);
-      if (Object.keys(cal).length > 0) {
-        return stripUndefined(cal as unknown as Record<string, unknown>);
-      }
     }
 
     if (deviceType !== undefined) {
@@ -256,7 +245,6 @@ function packOptionalMeta(meta: SessionMetadata) {
     ...(meta.fecSettings ? { fecSettings: meta.fecSettings } : {}),
     ...(meta.fecUserConfig ? { fecUserConfig: meta.fecUserConfig } : {}),
     ...(meta.fecPowerAdjust ? { fecPowerAdjust: meta.fecPowerAdjust } : {}),
-    ...(Object.keys(meta.legacyCal).length > 0 ? { legacyCal: meta.legacyCal } : {}),
     ...(meta.bootDiagnostics ? { bootDiagnostics: meta.bootDiagnostics } : {}),
   };
 }

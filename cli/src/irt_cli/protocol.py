@@ -14,8 +14,6 @@ from typing import Sequence
 ANTPLUS_NETWORK_KEY = [0xB9, 0xA5, 0x21, 0xFB, 0xBD, 0x72, 0xC3, 0x45]
 FEC_DEVICE_TYPE = 0x11
 FEC_CHANNEL_PERIOD = 8192
-BP_DEVICE_TYPE = 0x0B
-BP_CHANNEL_PERIOD = 8182
 FEC_RF_FREQ = 57  # 2457 MHz
 
 # Standard ANT+ FE-C data pages
@@ -35,15 +33,17 @@ PAGE_BATTERY_STATUS = 0x52
 # Inside Ride manufacturer-specific pages & commands
 PAGE_IRT_SPECIFIC = 0xF0
 PAGE_IRT_EXTRA_INFO = 0xF1
-PAGE_IRT_EXTRA_INFO_LEGACY = 0x24  # Older Bike Power (0x0B) firmware page ID
-IRT_EXTRA_INFO_PAGES = (PAGE_IRT_EXTRA_INFO, PAGE_IRT_EXTRA_INFO_LEGACY)
 PAGE_IRT_SETTINGS = 0xF2
 PAGE_IRT_SETTINGS_POWER_ADJUST = 0xF3
+PAGE_IRT_DIAGNOSTICS = 0xF4
 
 IRT_CMD_SET_SERVO = 0x61
 IRT_CMD_SET_DFU = 0x64
 IRT_CMD_TOGGLE_BG_SCAN = 0x65
 IRT_CMD_BLINK_LED = 0x66
+IRT_CMD_SET_PARAMETER = 0x67
+
+IRT_SUBPAGE_GAP_OFFSET = 32
 
 COMMAND_STATUS_NAMES = {
     0: "PASS",
@@ -117,12 +117,8 @@ def _require_payload(data: Sequence[int], expected_page: int | None = None) -> S
 
 
 def decode_irt_extra_info(data: Sequence[int]) -> IrtExtraInfo:
-    """Decode page 0xF1 (FE-C) or 0x24 (legacy Bike Power) with servo position."""
-    _require_payload(data)
-    if data[0] not in IRT_EXTRA_INFO_PAGES:
-        raise ValueError(
-            f"Expected IRT extra info page (0xF1 or 0x24), got 0x{data[0]:02X}"
-        )
+    """Decode page 0xF1 (FE-C IRT manufacturer-specific telemetry) with servo position."""
+    _require_payload(data, PAGE_IRT_EXTRA_INFO)
     servo_position = data[1] | (data[2] << 8)
     target = data[3] | ((data[4] & 0x3F) << 8)
     resistance_mode = (data[4] >> 6) & 0x03
@@ -210,6 +206,27 @@ def encode_set_servo_position(position: int) -> list[int]:
 def encode_blink_led() -> list[int]:
     """Encode IRT blink-LED command (page 0xF0, cmd 0x66)."""
     return encode_irt_specific_command(IRT_CMD_BLINK_LED, None)
+
+
+def encode_set_gap_offset(gap_offset: int) -> list[int]:
+    """Encode FE-C Magnet Gap Offset write (page 0xF0, cmd 0x67, subpage 32).
+
+    Firmware v2.0.0+ stores gap_offset as signed int16 in 0.1% steps
+    (k_gap = 1.0 + gap_offset / 1000.0).
+    """
+    if not isinstance(gap_offset, int) or isinstance(gap_offset, bool) or not (-750 <= gap_offset <= 1500):
+        raise ValueError(f"gap_offset must be an int in -750..1500, got {gap_offset!r}")
+    raw = gap_offset & 0xFFFF
+    return [
+        PAGE_IRT_SPECIFIC,
+        IRT_CMD_SET_PARAMETER,
+        IRT_SUBPAGE_GAP_OFFSET,
+        raw & 0xFF,
+        (raw >> 8) & 0xFF,
+        0xFF,
+        0xFF,
+        0xFF,
+    ]
 
 
 def encode_basic_resistance(resistance_pct: float) -> list[int]:

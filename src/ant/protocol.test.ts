@@ -10,30 +10,23 @@ import {
   AntPage,
   BootResetReasonBit,
   DeviceType,
-  LegacySubpage,
-  SettingsBit,
+  IrtCommand,
+  IrtSetParameterSubpage,
   accumulateRollover8,
   decodeBatteryStatus,
   decodeBootDiagnostics,
   decodeBootResetReasons,
   decodeFecIrtSettings,
+  decodeFecUserConfig,
   decodeIrtExtraInfo,
-  decodeLegacyGetSetSubpage,
   decodeProductInfo,
   decodeTrainerTelemetry,
   detectMidSessionReboot,
   encodeBasicResistance,
   encodeBlinkLed,
+  encodeFecWriteGapOffset,
   encodeFecWriteIrtSettings,
-  encodeLegacyRequestSubpage,
-  encodeLegacyWriteCrr,
-  encodeLegacyWriteDrag,
-  encodeLegacyWriteGapOffset,
-  encodeLegacyWriteRr,
-  encodeLegacyWriteServoOffset,
-  encodeLegacyWriteSettings,
-  encodeLegacyWriteTotalWeight,
-  encodeLegacyWriteWheelSize,
+  encodeFecWriteUserConfig,
   encodeSetServoPosition,
   encodeTargetPower,
   encodeTrackResistance,
@@ -66,16 +59,8 @@ describe('ANT serial framer', () => {
   });
 });
 
-describe('IRT protocol decoders (verified against live device 10310 packets)', () => {
-  it('decodes legacy 0x24 extra info packet', () => {
-    const info = decodeIrtExtraInfo([0x24, 0xd0, 0x07, 0x00, 0x40, 0x00, 0x00, 0x15]);
-    expect(info.servoPosition).toBe(2000);
-    expect(info.resistanceMode).toBe(1);
-    expect(info.temperature).toBe(21);
-    expect(info.powerMeterConnected).toBe(false);
-  });
-
-  it('decodes FE-C 0xF1 extra info packet', () => {
+describe('IRT FE-C protocol decoders', () => {
+  it('decodes FE-C 0xF1 extra info packet and rejects legacy 0x24', () => {
     const info = decodeIrtExtraInfo([0xf1, 0xf4, 0x06, 0xfa, 0x80, 0x01, 0x04, 0xa0]);
     expect(info.servoPosition).toBe(1780);
     expect(info.target).toBe(250);
@@ -83,49 +68,24 @@ describe('IRT protocol decoders (verified against live device 10310 packets)', (
     expect(info.flywheelRevs).toBe(1025);
     expect(info.temperature).toBe(32);
     expect(info.powerMeterConnected).toBe(true);
+    expect(() =>
+      decodeIrtExtraInfo([0x24, 0xd0, 0x07, 0x00, 0x40, 0x00, 0x00, 0x15]),
+    ).toThrow();
   });
 
-  it('decodes product info (firmware 0.8.60, serial 0x3B152846)', () => {
-    const prod = decodeProductInfo([0x51, 0xff, 0x3c, 0x08, 0x46, 0x28, 0x15, 0x3b]);
-    expect(prod.swRevision).toBe('0.8.60');
+  it('decodes product info (firmware 2.0.1, serial 0x3B152846)', () => {
+    const prod = decodeProductInfo([0x51, 0xff, 0x01, 0x20, 0x46, 0x28, 0x15, 0x3b]);
+    expect(prod.swRevision).toBe('2.0.1');
     expect(prod.serialNumber).toBe(0x3b152846);
   });
 
-  it('decodes legacy 0x02 subpages (Crr, Weight, WheelSize, ServoOffset, Drag, RR, GapOffset)', () => {
-    expect(decodeLegacyGetSetSubpage([0x02, 0x10, 0x27, 0x0b, 0xeb, 0x31, 0, 0])).toEqual({
-      crrSlope: 2855,
-      crrIntercept: 12779,
-    });
-    expect(decodeLegacyGetSetSubpage([0x02, 0x12, 0x81, 0x21, 0, 0, 0, 0])).toEqual({
-      totalWeightKg: 85.77,
-    });
-    expect(decodeLegacyGetSetSubpage([0x02, 0x13, 0x30, 0x08, 0, 0, 0, 0])).toEqual({
-      wheelSizeMm: 2096,
-    });
-    // Signed negative ServoOffset (-50 = 0xFFCE)
-    expect(decodeLegacyGetSetSubpage(encodeLegacyWriteServoOffset(-50))).toEqual({
-      servoOffset: -50,
-    });
-    // Float32 LE Drag & RR round-trip
-    const dragDecoded = decodeLegacyGetSetSubpage(encodeLegacyWriteDrag(0.00125));
-    expect(dragDecoded.drag).toBeCloseTo(0.00125, 6);
-    const rrDecoded = decodeLegacyGetSetSubpage(encodeLegacyWriteRr(0.0045));
-    expect(rrDecoded.rr).toBeCloseTo(0.0045, 6);
-    // Signed GapOffset round-trip
-    const gapDecoded = decodeLegacyGetSetSubpage(encodeLegacyWriteGapOffset(-1.25));
-    expect(gapDecoded.gapOffset).toBeCloseTo(-1.25, 2);
-  });
-
-  it('decodes battery status and FE-C / BP trainer telemetry', () => {
+  it('decodes battery status and FE-C trainer telemetry', () => {
     const batt = decodeBatteryStatus([0x52, 0xff, 0xff, 0x10, 0x00, 0x00, 0x80, 0x23]);
     expect(batt.voltage).toBeCloseTo(3.5, 2);
     expect(batt.statusLabel).toBe('Good');
     expect(
       decodeTrainerTelemetry([0x19, 1, 80, 0, 0, 0x04, 0x01, 0x30], DeviceType.FEC),
     ).toEqual({ cadenceRpm: 80, instantPowerW: 260 });
-    expect(
-      decodeTrainerTelemetry([0x10, 1, 0xff, 88, 0, 0, 0xc8, 0x00], DeviceType.BIKE_POWER),
-    ).toEqual({ cadenceRpm: 88, instantPowerW: 200 });
     expect(accumulateRollover8(null, 10)).toBe(0);
     expect(accumulateRollover8(10, 14)).toBe(4);
     expect(accumulateRollover8(254, 2)).toBe(4);
@@ -152,44 +112,66 @@ describe('IRT protocol encoders', () => {
     ]);
   });
 
-  it('encodes legacy GetSet read & write commands', () => {
-    expect(Array.from(encodeLegacyRequestSubpage(LegacySubpage.CRR))).toEqual([
-      0x46, 0xff, 0xff, 16, 0xff, 0x02, 0x02, 0x01,
+  it('encodes FE-C Magnet Gap Offset via Page 0xF0 / 0x67 / Subpage 32 (signed 0.1% steps)', () => {
+    expect(Array.from(encodeFecWriteGapOffset(0))).toEqual([
+      AntPage.IRT_SPECIFIC,
+      IrtCommand.SET_PARAMETER,
+      IrtSetParameterSubpage.GAP_OFFSET,
+      0x00,
+      0x00,
+      0xff,
+      0xff,
+      0xff,
     ]);
-    expect(Array.from(encodeLegacyWriteCrr(2855, 12779))).toEqual([
-      0x02, 0x10, 0x27, 0x0b, 0xeb, 0x31, 0x00, 0x00,
+    // +100 => +10.0% => 0x0064
+    expect(Array.from(encodeFecWriteGapOffset(100))).toEqual([
+      0xf0, 0x67, 0x20, 0x64, 0x00, 0xff, 0xff, 0xff,
     ]);
-    expect(
-      Array.from(
-        encodeLegacyWriteSettings(
-          SettingsBit.ANT_BIKE_POWER_ENABLED | SettingsBit.ANT_EXTRA_INFO_ENABLED,
-          true,
-        ),
-      ),
-    ).toEqual([0x02, 0x11, 0x28, 0x80, 0x00, 0x00, 0x00, 0x00]);
-    expect(Array.from(encodeLegacyWriteTotalWeight(85.77))).toEqual([
-      0x02, 0x12, 0x81, 0x21, 0x00, 0x00, 0x00, 0x00,
+    // -50 => -5.0% => two's complement 0xFFCE (LE: 0xCE, 0xFF)
+    expect(Array.from(encodeFecWriteGapOffset(-50))).toEqual([
+      0xf0, 0x67, 0x20, 0xce, 0xff, 0xff, 0xff, 0xff,
     ]);
-    expect(Array.from(encodeLegacyWriteWheelSize(2096))).toEqual([
-      0x02, 0x13, 0x30, 0x08, 0x00, 0x00, 0x00, 0x00,
-    ]);
+    expect(() => encodeFecWriteGapOffset(12.5)).toThrow();
+    expect(() => encodeFecWriteGapOffset(-751)).toThrow();
+    expect(() => encodeFecWriteGapOffset(1501)).toThrow();
   });
 
-  it('encodes and decodes FE-C IRT settings (page 0xF2) with persist bit', () => {
-    const encoded = encodeFecWriteIrtSettings({
-      drag: 0.001,
-      rr: 0.004,
+  it('encodes and decodes FE-C User Config (page 0x37) including Wheel Size', () => {
+    const encoded = encodeFecWriteUserConfig({
+      userWeightKg: 75.5,
+      bikeWeightKg: 9.25,
+      wheelSizeMm: 2096,
+    });
+    expect(encoded[0]).toBe(AntPage.USER_CONFIGURATION);
+    const decoded = decodeFecUserConfig(encoded);
+    expect(decoded.userWeightKg).toBeCloseTo(75.5, 2);
+    expect(decoded.bikeWeightKg).toBeCloseTo(9.25, 2);
+    // 1 mm wheel-diameter resolution (~3.14 mm circumference quantization)
+    expect(decoded.wheelSizeMm).toBeGreaterThanOrEqual(2094);
+    expect(decoded.wheelSizeMm).toBeLessThanOrEqual(2098);
+
+    // Wheel-only write preserves invalid weight sentinels (0xFFFF)
+    const wheelOnly = encodeFecWriteUserConfig({ wheelSizeMm: 2107 });
+    expect(wheelOnly[1]).toBe(0xff);
+    expect(wheelOnly[2]).toBe(0xff);
+    expect(wheelOnly[6]).not.toBe(0xff);
+  });
+
+  it('encodes and decodes FE-C IRT settings (page 0xF2) with safe 0x00 default flags', () => {
+    const defaultFlags = encodeFecWriteIrtSettings({
+      drag: 0.015728,
+      rr: 15.018,
       servoOffset: 120,
-      settingsFlags: 0x3f,
       persist: true,
     });
-    expect(encoded[0]).toBe(AntPage.IRT_SETTINGS);
-    expect(encoded[6] & 0x80).toBe(0x80);
-    const decoded = decodeFecIrtSettings(encoded);
-    expect(decoded.drag).toBeCloseTo(0.001, 6);
-    expect(decoded.rr).toBeCloseTo(0.004, 4);
+    expect(defaultFlags[0]).toBe(AntPage.IRT_SETTINGS);
+    expect(defaultFlags[6] & 0x80).toBe(0x80);
+    expect(defaultFlags[7]).toBe(0x00);
+    const decoded = decodeFecIrtSettings(defaultFlags);
+    expect(decoded.drag).toBeCloseTo(0.015728, 6);
+    expect(decoded.rr).toBeCloseTo(15.018, 3);
     expect(decoded.servoOffset).toBe(120);
-    expect(decoded.settingsFlags).toBe(0x3f);
+    expect(decoded.settingsFlags).toBe(0x00);
   });
 });
 
@@ -197,35 +179,38 @@ describe('Settings JSON backup & restore', () => {
   it('round-trips FE-C settings backup and formats a readable summary', () => {
     const backup = buildSettingsBackup({
       deviceId: 28476,
-      deviceType: DeviceType.FEC,
-      productInfo: { swRevision: '1.15.4', serialNumber: 3954143036 },
+      productInfo: { swRevision: '2.0.1', serialNumber: 3954143036 },
       manufacturerInfo: { hwRevision: 3, manufacturerId: 89, modelNumber: 21064 },
-      fecSettings: { drag: 0.001, rr: 0.004, servoOffset: 141, settingsFlags: 0x3f },
-      fecUserConfig: { userWeightKg: 85, bikeWeightKg: 9 },
+      fecSettings: { drag: 0.015728, rr: 15.018, servoOffset: 141, settingsFlags: 0x3f },
+      fecUserConfig: { userWeightKg: 85, bikeWeightKg: 9, wheelSizeMm: 2096 },
       fecPowerAdjust: {
         powerMeterId: 0,
-        adjustSeconds: 5,
-        averageSeconds: 5,
-        servoSmoothingSteps: 0,
-        minAdjustSpeedMps: 0,
+        adjustSeconds: 3,
+        averageSeconds: 3,
+        servoSmoothingSteps: 4,
+        minAdjustSpeedMps: 40,
       },
-      legacyCal: {},
     });
 
     const parsed = parseSettingsBackup(JSON.stringify(backup));
     expect(parsed.deviceId).toBe(28476);
     expect(parsed.profile).toBe('fec');
-    expect(parsed.fec?.irtSettings?.servoOffset).toBe(141);
-    expect(parsed.fec?.powerAdjust?.powerMeterId).toBe(0);
+    expect(parsed.fec.irtSettings?.servoOffset).toBe(141);
+    expect(parsed.fec.userConfig?.wheelSizeMm).toBe(2096);
+    expect(parsed.fec.powerAdjust?.powerMeterId).toBe(0);
 
     const summary = formatBackupSummary(parsed);
     expect(summary).toContain('Servo Offset=141');
+    expect(summary).toContain('Wheel=2096 mm');
     expect(summary).toContain('PM=Auto (0)');
   });
 
-  it('rejects invalid or empty backup files', () => {
+  it('rejects invalid, legacy BP, or empty backup files', () => {
     expect(() => parseSettingsBackup('not-json')).toThrow();
     expect(() => parseSettingsBackup(JSON.stringify({ schemaVersion: 2, profile: 'fec' }))).toThrow();
+    expect(() =>
+      parseSettingsBackup(JSON.stringify({ schemaVersion: 1, profile: 'bp', legacy: { drag: 0.01 } })),
+    ).toThrow();
     expect(() =>
       parseSettingsBackup(JSON.stringify({ schemaVersion: 1, profile: 'fec', fec: {} })),
     ).toThrow();

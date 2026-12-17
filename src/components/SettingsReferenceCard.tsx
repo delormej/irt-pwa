@@ -47,7 +47,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'gap_offset',
     name: 'Magnet Gap Offset',
-    whereFound: 'Bike Power (Subpage 32)',
+    whereFound: 'FE-C Magnet Gap Offset (0xF0 / 0x67)',
     source: 'calibration',
     sourceDetail: 'Measured by magnet calibration or factory setup',
     defaultUnit: '0 = 100% strength (0.1% per step)',
@@ -67,12 +67,12 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'wheel_size_mm',
     name: 'Wheel Size',
-    whereFound: 'Bike Power (Subpage 19)',
+    whereFound: 'FE-C User Config (0x37)',
     source: 'manual',
     sourceDetail: 'Entered manually',
-    defaultUnit: 'Millimeters (e.g. 2096–2107 mm)',
+    defaultUnit: 'Millimeters (700×25c ≈ 2105 mm)',
     description:
-      'Your rear wheel circumference in millimeters. Used to report accurate speed and distance to cycling apps and computers.',
+      'Your rear wheel outer circumference in millimeters (one full tire revolution). Used to report accurate speed and distance to cycling apps and computers. Typical 700c road values: 700×23c ≈ 2096 mm, 700×25c ≈ 2105 mm, 700×28c ≈ 2136 mm, 700×32c ≈ 2155 mm.',
   },
   {
     id: 'power_meter_ant_id',
@@ -123,16 +123,6 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
     defaultUnit: '14.4 kph / 8.9 mph (40 × 0.1 m/s)',
     description:
       'Safety cutoff speed (stored in tenths of a meter per second on the roller, entered in kph or mph). Below this speed in target-power or simulation mode, the magnet backs all the way off so the rollers do not stall.',
-  },
-  {
-    id: 'settings_flags',
-    name: 'Device Feature Flags',
-    whereFound: 'FE-C IRT Settings (0xF2) / Subpage 17',
-    source: 'manual',
-    sourceDetail: 'Toggled manually',
-    defaultUnit: 'Checkboxes',
-    description:
-      'Turns individual features on or off, such as auto-sleep when idle, Bluetooth, ANT+ remote control, and ANT+ cycling channels.',
   },
   {
     id: 'persist_flash',

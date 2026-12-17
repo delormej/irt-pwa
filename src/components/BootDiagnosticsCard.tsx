@@ -11,15 +11,11 @@ import { CheckIcon, InfoIcon, WarningIcon } from './m3/Icons';
 interface BootDiagnosticsCardProps {
   bootDiagnostics: BootDiagnostics | null;
   rebootDetectedInSession: boolean;
-  isFec: boolean;
-  connected: boolean;
 }
 
 export function BootDiagnosticsCard({
   bootDiagnostics,
   rebootDetectedInSession,
-  isFec,
-  connected,
 }: BootDiagnosticsCardProps) {
   const reasons = bootDiagnostics ? describeResetReasons(bootDiagnostics.resetReasonMask) : [];
   const errorDetail = bootDiagnostics ? describeNrfErrorCode(bootDiagnostics.lastErrorCode) : null;
@@ -29,9 +25,7 @@ export function BootDiagnosticsCard({
     (bootDiagnostics.lastErrorCode !== 0 || bootDiagnostics.lastLine !== 0);
 
   const statusChip = !bootDiagnostics ? (
-    <span className="md-chip">
-      {connected && !isFec ? 'FE-C Only (Page 0xF4)' : 'Waiting for Page 0xF4'}
-    </span>
+    <span className="md-chip">Waiting for Page 0xF4</span>
   ) : rebootDetectedInSession ? (
     <span className="md-chip danger">
       <WarningIcon size={14} /> Reboot Detected
@@ -69,9 +63,8 @@ export function BootDiagnosticsCard({
 
       {!bootDiagnostics ? (
         <p className="md-muted" style={{ margin: 0, fontSize: '0.875rem' }}>
-          {connected && !isFec
-            ? 'Boot diagnostics (Page 0xF4) are reported on ANT+ FE-C connections.'
-            : 'Connect to an FE-C roller to view boot count, uptime, reset reason, and decoded firmware error details.'}
+          Connect to an FE-C roller to view boot count, uptime, reset reason, and decoded firmware
+          error details.
         </p>
       ) : (
         <div className="md-stack" style={{ gap: 12 }}>

@@ -4,7 +4,7 @@
 
 Cross-platform WebUSB Progressive Web App and companion Python CLI for Inside Ride (IRT) rollers — works on **Linux (Omarchy / Arch)**, **macOS**, **Windows (WinUSB)**, and **Android (USB-C OTG)** in Chrome / Chromium / Edge / Brave.
 
-Supports both **Modern FE-C (`0x11`)** rollers (pages `0xF1`, `0xF2`, `0xF3`, `0x37`, `0x30`, `0x31`, `0x33`) and **Legacy Bike Power (`0x0B`)** rollers (page `0x24` + `0x02` calibration subpages).
+Supports **ANT+ FE-C (`0x11`)** rollers (`v1.15.x` / `v2.0.1+`; pages `0xF0`, `0xF1`, `0xF2`, `0xF3`, `0xF4`, `0x37`, `0x30`, `0x31`, `0x33`) plus optional pairing of an external **ANT+ Bike Power (`0x0B`)** meter on Channel 1 for live comparison and calibration.
 
 ## Features
 - **Live Ride Tab:** Instant & max power, selectable 3s/10s/30s rolling average power, speed (mph & km/h), cadence, elapsed time & distance, live 5-minute SVG telemetry chart, and quick ERG / Sim Grade / Basic % / Servo controls.

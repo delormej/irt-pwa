@@ -18,7 +18,6 @@ function emptyMeta(overrides?: Partial<SessionMetadata>): SessionMetadata {
     fecSettings: { drag: 0.0025, rr: 0.004, servoOffset: 1200, settingsFlags: 0x3f },
     fecUserConfig: { userWeightKg: 75, bikeWeightKg: 8.5 },
     fecPowerAdjust: null,
-    legacyCal: {},
     ...overrides,
   };
 }

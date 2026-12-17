@@ -38,15 +38,14 @@ describe('settingsValidation', () => {
     expect(validateServoOffset('-1')).not.toBeNull();
     expect(validateServoOffset('501')).not.toBeNull();
     expect(validateServoOffset('12.5')).not.toBeNull();
-    // Legacy Subpage 23 allows signed offsets down to -100
-    expect(validateServoOffset('-50', false, true)).toBeNull();
-    expect(validateServoOffset('-100', false, true)).toBeNull();
-    expect(validateServoOffset('-101', false, true)).not.toBeNull();
 
     expect(validateGapOffset('0')).toBeNull();
+    expect(validateGapOffset('-50')).toBeNull();
+    expect(validateGapOffset('12.5')).not.toBeNull();
     expect(validateGapOffset('-250')).not.toBeNull();
 
     expect(validateWheelSizeMm('2107')).toBeNull();
+    expect(validateWheelSizeMm('', true)).toBeNull();
     expect(validateWheelSizeMm('500')).not.toBeNull();
     expect(validateWheelSizeMm('2107.5')).not.toBeNull();
   });

@@ -14,8 +14,6 @@ from openant.easy.node import Node
 
 from .protocol import (
     ANTPLUS_NETWORK_KEY,
-    BP_CHANNEL_PERIOD,
-    BP_DEVICE_TYPE,
     FEC_CHANNEL_PERIOD,
     FEC_DEVICE_TYPE,
     FEC_RF_FREQ,
@@ -48,7 +46,7 @@ def _open_node() -> Node:
 
 def scan_devices(
     duration: float = 8.0,
-    device_types: tuple[int, ...] | None = (FEC_DEVICE_TYPE, BP_DEVICE_TYPE),
+    device_types: tuple[int, ...] | None = (FEC_DEVICE_TYPE,),
     on_found: Callable[[DiscoveredDevice], None] | None = None,
 ) -> list[DiscoveredDevice]:
     """Scan for nearby ANT+ devices using RX scan mode."""
@@ -95,19 +93,16 @@ def scan_devices(
 
 
 class IrtFecClient:
-    """Manages an ANT+ slave channel (FE-C 0x11 or Bike Power 0x0B) to an IRT roller."""
+    """Manages an ANT+ FE-C (0x11) slave channel to an IRT roller."""
 
     def __init__(
         self,
         device_id: int = 0,
-        device_type: int = FEC_DEVICE_TYPE,
         on_page: Callable[[list[int]], None] | None = None,
     ) -> None:
         self.device_id = device_id
-        self.device_type = device_type
-        self.channel_period = (
-            BP_CHANNEL_PERIOD if device_type == BP_DEVICE_TYPE else FEC_CHANNEL_PERIOD
-        )
+        self.device_type = FEC_DEVICE_TYPE
+        self.channel_period = FEC_CHANNEL_PERIOD
         self.on_page = on_page
         self._node: Node | None = None
         self._channel: Channel | None = None

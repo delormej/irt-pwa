@@ -11,12 +11,11 @@ import time
 from .ant_transport import AntStickError, DiscoveredDevice, IrtFecClient, scan_devices
 from .dfu import flash_dfu, load_dfu_package
 from .protocol import (
-    BP_DEVICE_TYPE,
     FEC_DEVICE_TYPE,
     IRT_CMD_SET_DFU,
-    IRT_EXTRA_INFO_PAGES,
     PAGE_COMMAND_STATUS,
     PAGE_GENERAL_FE_DATA,
+    PAGE_IRT_EXTRA_INFO,
     PAGE_SPECIFIC_TRAINER_DATA,
     IrtExtraInfo,
     decode_command_status,
@@ -42,32 +41,9 @@ DEVICE_TYPE_NAMES = {
 }
 
 
-def _resolve_target(args: argparse.Namespace) -> tuple[int, int]:
-    """Return (device_id, device_type) based on --profile and --device-id."""
-    profile = getattr(args, "profile", "auto")
-    if profile == "fec":
-        return args.device_id, FEC_DEVICE_TYPE
-    if profile == "bp":
-        return args.device_id, BP_DEVICE_TYPE
-
-    # Auto-detect via a quick RX scan
-    devices = scan_devices(duration=2.5, device_types=(FEC_DEVICE_TYPE, BP_DEVICE_TYPE))
-    if args.device_id:
-        devices = [d for d in devices if d.device_id == args.device_id]
-    if not devices:
-        # Fall back to FE-C wildcard if scan saw nothing yet
-        return args.device_id, FEC_DEVICE_TYPE
-    # Prefer FE-C (0x11) if available, otherwise Bike Power (0x0B)
-    devices.sort(key=lambda d: 0 if d.device_type == FEC_DEVICE_TYPE else 1)
-    chosen = devices[0]
-    label = DEVICE_TYPE_NAMES.get(chosen.device_type, f"0x{chosen.device_type:02X}")
-    print(f"Auto-detected device_id={chosen.device_id} ({label}, 0x{chosen.device_type:02X})")
-    return chosen.device_id, chosen.device_type
-
-
 def _cmd_scan(args: argparse.Namespace) -> int:
-    device_types = None if args.all else (FEC_DEVICE_TYPE, BP_DEVICE_TYPE)
-    kind = "ANT+" if args.all else "IRT (FE-C / Bike Power)"
+    device_types = None if args.all else (FEC_DEVICE_TYPE,)
+    kind = "ANT+" if args.all else "IRT FE-C"
     print(f"Scanning for {kind} devices for {args.duration:.1f}s...")
 
     def _on_found(dev: DiscoveredDevice) -> None:
@@ -94,7 +70,6 @@ def _format_extra(info: IrtExtraInfo) -> str:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    device_id, device_type = _resolve_target(args)
     got_extra = threading.Event()
     latest_extra: list[IrtExtraInfo] = []
 
@@ -104,15 +79,15 @@ def _cmd_status(args: argparse.Namespace) -> int:
             hex_str = " ".join(f"{b:02X}" for b in data[:8])
             print(f"[RAW page=0x{page:02X}] {hex_str}")
 
-        if page in IRT_EXTRA_INFO_PAGES:
+        if page == PAGE_IRT_EXTRA_INFO:
             info = decode_irt_extra_info(data)
             latest_extra.append(info)
             print(f"[IRT 0x{page:02X}] {_format_extra(info)}")
             got_extra.set()
-        elif args.watch and device_type == FEC_DEVICE_TYPE and page == PAGE_SPECIFIC_TRAINER_DATA:
+        elif args.watch and page == PAGE_SPECIFIC_TRAINER_DATA:
             td = decode_specific_trainer_data(data)
             print(f"[PWR 0x19] instant_power={td.instant_power_w}W  event_count={td.event_count}")
-        elif args.watch and device_type == FEC_DEVICE_TYPE and page == PAGE_GENERAL_FE_DATA:
+        elif args.watch and page == PAGE_GENERAL_FE_DATA:
             fe = decode_general_fe_data(data)
             print(f"[FE  0x10] speed={fe.speed_mps:.2f} m/s")
         elif page == PAGE_COMMAND_STATUS:
@@ -122,11 +97,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
                 f"seq={cs.sequence}  status={cs.status_name}"
             )
 
-    label = DEVICE_TYPE_NAMES.get(device_type, f"0x{device_type:02X}")
-    target_desc = f"device_id={device_id}" if device_id else "first matching device"
-    print(f"Connecting to {target_desc} via {label} (0x{device_type:02X})...")
+    target_desc = f"device_id={args.device_id}" if args.device_id else "first matching FE-C roller"
+    print(f"Connecting to {target_desc} via FE-C (0x11)...")
 
-    with IrtFecClient(device_id=device_id, device_type=device_type, on_page=_on_page):
+    with IrtFecClient(device_id=args.device_id, on_page=_on_page):
         if args.watch:
             print("Streaming telemetry (Ctrl+C to stop)...")
             try:
@@ -137,8 +111,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         else:
             if not got_extra.wait(timeout=args.timeout):
                 print(
-                    f"Timed out after {args.timeout:.1f}s waiting for IRT extra info "
-                    "(page 0xF1 or 0x24).",
+                    f"Timed out after {args.timeout:.1f}s waiting for IRT extra info (page 0xF1).",
                     file=sys.stderr,
                 )
                 return 1
@@ -146,7 +119,6 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_servo(args: argparse.Namespace) -> int:
-    device_id, device_type = _resolve_target(args)
     tracking = threading.Event()
     after_send = threading.Event()
     sent = threading.Event()
@@ -156,7 +128,7 @@ def _cmd_servo(args: argparse.Namespace) -> int:
     def _on_page(data: list[int]) -> None:
         tracking.set()
         page = data[0]
-        if page in IRT_EXTRA_INFO_PAGES:
+        if page == PAGE_IRT_EXTRA_INFO:
             info = decode_irt_extra_info(data)
             if not sent.is_set():
                 before_pos.append(info.servo_position)
@@ -170,10 +142,9 @@ def _cmd_servo(args: argparse.Namespace) -> int:
             print(f"[CMD 0x47] last_cmd=0x{cs.last_command:02X} status={cs.status_name}")
 
     payload = encode_set_servo_position(args.position)
-    label = DEVICE_TYPE_NAMES.get(device_type, f"0x{device_type:02X}")
-    print(f"Connecting to {label} device (id={device_id or 'any'})...")
+    print(f"Connecting to FE-C roller (id={args.device_id or 'any'})...")
 
-    with IrtFecClient(device_id=device_id, device_type=device_type, on_page=_on_page) as client:
+    with IrtFecClient(device_id=args.device_id, on_page=_on_page) as client:
         if not tracking.wait(timeout=args.timeout):
             print(
                 f"Timed out after {args.timeout:.1f}s waiting to lock onto channel.",
@@ -191,14 +162,13 @@ def _cmd_servo(args: argparse.Namespace) -> int:
         print("Acknowledged by device.")
 
         if not args.no_verify:
-            if device_type == FEC_DEVICE_TYPE:
-                time.sleep(0.5)
-                try:
-                    client.send_acknowledged(
-                        encode_request_data_page(PAGE_COMMAND_STATUS), retries=2
-                    )
-                except RuntimeError:
-                    pass
+            time.sleep(0.5)
+            try:
+                client.send_acknowledged(
+                    encode_request_data_page(PAGE_COMMAND_STATUS), retries=2
+                )
+            except RuntimeError:
+                pass
             if not after_send.wait(timeout=args.timeout):
                 print(
                     "Warning: did not receive updated servo telemetry before timeout.",
@@ -209,13 +179,12 @@ def _cmd_servo(args: argparse.Namespace) -> int:
 
 
 def _cmd_simple_ack(args: argparse.Namespace, label: str, payload: list[int]) -> int:
-    device_id, device_type = _resolve_target(args)
     tracking = threading.Event()
 
     def _on_page(_data: list[int]) -> None:
         tracking.set()
 
-    with IrtFecClient(device_id=device_id, device_type=device_type, on_page=_on_page) as client:
+    with IrtFecClient(device_id=args.device_id, on_page=_on_page) as client:
         if not tracking.wait(timeout=args.timeout):
             print(
                 f"Timed out after {args.timeout:.1f}s waiting to lock onto channel.",
@@ -242,12 +211,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     def _add_conn_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--device-id", type=int, default=0, help="ANT+ device ID (0 = wildcard)")
-        p.add_argument(
-            "--profile",
-            choices=["auto", "fec", "bp"],
-            default="auto",
-            help="ANT+ profile: auto (detect), fec (0x11), or bp (Bike Power 0x0B)",
-        )
         p.add_argument("--timeout", type=float, default=10.0, help="Timeout in seconds")
 
     p_status = sub.add_parser("status", help="Read current servo position and IRT telemetry")
@@ -283,12 +246,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Send ANT+ reboot-to-DFU command (0xF0/0x64) before flashing over BLE",
     )
     p_dfu.add_argument("--device-id", type=int, default=0, help="ANT+ device ID (for --reboot)")
-    p_dfu.add_argument(
-        "--profile",
-        choices=["auto", "fec", "bp"],
-        default="auto",
-        help="ANT+ profile for --reboot (default: auto)",
-    )
     p_dfu.add_argument("--address", default=None, help="Optional BLE MAC address (auto-scans if omitted)")
     p_dfu.add_argument("--timeout", type=float, default=10.0, help="Scan/connect timeout in seconds")
 
