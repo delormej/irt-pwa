@@ -2472,14 +2472,263 @@ export function ServoModelExplorerView({
 
         <details className="md-explorer-math-details">
           <summary>Show the exact Eddy v2 firmware equations</summary>
-          <div className="md-explorer-math-body mono">
-            <div>P_base(v) = (ca_drag · v² + ca_rr) · v</div>
-            <div>k_gap = clamp(1 + gap_offset / 1000, 0.25, 2.50)</div>
-            <div>v_pk(ΔT) = 7.195 · (1 + 0.004 · ΔT)</div>
-            <div>P_mag(x, v, ΔT) = k_gap · A(x) · [v² / (v_pk(ΔT)² + v²)]</div>
-            <div>P_accel = 0.5 · 11.2 kg · (v_k² − v_(k−1)²) / Δt</div>
-            <div>P_total = max(0, P_base + P_mag + P_accel)</div>
-            <div>d(ΔT)/dt = [P_mag − (1.14 + 0.504 · v) · ΔT] / 2383 J/K</div>
+          <div className="md-eq-grid">
+            {/* 1. Base Resistance */}
+            <div className="md-eq-card">
+              <div className="md-eq-header">
+                <span className="md-eq-title">1. Base Roller &amp; Tire Drag</span>
+                <span className="md-eq-live">{Math.round(op.baseWatts)} W</span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-var">
+                  P<sub>base</sub>
+                </span>
+                (<span className="md-math-var">v</span>)
+                <span className="md-math-op">=</span>
+                (
+                <span className="md-math-var">
+                  c<sub>drag</sub>
+                </span>
+                <span className="md-math-op">·</span>
+                <span className="md-math-var">
+                  v<sup>2</sup>
+                </span>
+                <span className="md-math-op">+</span>
+                <span className="md-math-var">
+                  c<sub>rr</sub>
+                </span>
+                )
+                <span className="md-math-op">·</span>
+                <span className="md-math-var">v</span>
+              </div>
+              <p className="md-eq-desc">
+                Power needed to spin the rollers with the magnet off, from aerodynamic/bearing drag
+                (<code>ca_drag = {settings.drag.toFixed(6)}</code>) and tire rolling friction (
+                <code>ca_rr = {settings.rr.toFixed(3)} N</code>).
+              </p>
+            </div>
+
+            {/* 2. Air-Gap Multiplier */}
+            <div className="md-eq-card">
+              <div className="md-eq-header">
+                <span className="md-eq-title">2. Magnet Air-Gap Multiplier</span>
+                <span className="md-eq-live">{op.kGap.toFixed(3)}×</span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-var">
+                  k<sub>gap</sub>
+                </span>
+                <span className="md-math-op">=</span>
+                <span className="md-math-fn">clamp</span>
+                <span>(</span>
+                <span>1</span>
+                <span className="md-math-op">+</span>
+                <span className="md-math-frac">
+                  <span className="md-math-num">
+                    <span className="md-math-var">gap_offset</span>
+                  </span>
+                  <span className="md-math-den">1000</span>
+                </span>
+                <span>, 0.25, 2.50)</span>
+              </div>
+              <p className="md-eq-desc">
+                Scales magnet strength for unit-to-unit air-gap tolerance.{' '}
+                <code>clamp(val, 0.25, 2.50)</code> keeps the result within safe bounds: anything
+                below 0.25 stops at 0.25, and anything above 2.50 caps at 2.50.
+              </p>
+            </div>
+
+            {/* 3. Drum Thermal Shift */}
+            <div className="md-eq-card">
+              <div className="md-eq-header">
+                <span className="md-eq-title">3. Drum Thermal Speed Shift</span>
+                <span className="md-eq-live">
+                  v<sub>pk</sub> = {op.vPkMps.toFixed(2)} m/s
+                </span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-var">
+                  v<sub>pk</sub>
+                </span>
+                (Δ<span className="md-math-var">T</span>)
+                <span className="md-math-op">=</span>
+                <span>7.195</span>
+                <span className="md-math-op">·</span>
+                <span>(1</span>
+                <span className="md-math-op">+</span>
+                <span>0.004</span>
+                <span className="md-math-op">·</span>
+                <span>
+                  Δ<span className="md-math-var">T</span>)
+                </span>
+              </div>
+              <p className="md-eq-desc">
+                As eddy currents warm the aluminum drum by <code>ΔT</code> (°C), its electrical
+                resistivity rises by 0.4%/°C, shifting the 50% half-peak speed{' '}
+                <code>v_pk</code> upward from 7.195 m/s (~16.1 mph).
+              </p>
+            </div>
+
+            {/* 4. Eddy-Current Magnet Power */}
+            <div className="md-eq-card">
+              <div className="md-eq-header">
+                <span className="md-eq-title">4. Eddy-Current Magnet Power</span>
+                <span className="md-eq-live">{Math.round(op.magnetWatts)} W</span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-var">
+                  P<sub>mag</sub>
+                </span>
+                (<span className="md-math-var">x</span>, <span className="md-math-var">v</span>, Δ
+                <span className="md-math-var">T</span>)
+                <span className="md-math-op">=</span>
+                <span className="md-math-var">
+                  k<sub>gap</sub>
+                </span>
+                <span className="md-math-op">·</span>
+                <span className="md-math-var">A</span>(<span className="md-math-var">x</span>)
+                <span className="md-math-op">·</span>
+                <span className="md-math-frac">
+                  <span className="md-math-num">
+                    <span className="md-math-var">
+                      v<sup>2</sup>
+                    </span>
+                  </span>
+                  <span className="md-math-den">
+                    <span className="md-math-var">
+                      v<sub>pk</sub>
+                    </span>
+                    (Δ<span className="md-math-var">T</span>)<sup>2</sup>
+                    <span className="md-math-op">+</span>
+                    <span className="md-math-var">
+                      v<sup>2</sup>
+                    </span>
+                  </span>
+                </span>
+              </div>
+              <p className="md-eq-desc">
+                Smythe eddy-current braking curve: combines the 33-point magnet lookup table{' '}
+                <code>A(x) = {op.amplitudeW.toFixed(1)} W</code> with the speed saturation factor (
+                <code>{(op.speedFactor * 100).toFixed(1)}%</code> right now).
+              </p>
+            </div>
+
+            {/* 5. Flywheel Acceleration */}
+            <div className="md-eq-card">
+              <div className="md-eq-header">
+                <span className="md-eq-title">5. Flywheel Acceleration Power</span>
+                <span className="md-eq-live">0 W (steady)</span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-var">
+                  P<sub>accel</sub>
+                </span>
+                <span className="md-math-op">=</span>
+                <span className="md-math-frac">
+                  <span className="md-math-num">1</span>
+                  <span className="md-math-den">2</span>
+                </span>
+                <span className="md-math-op">·</span>
+                <span>
+                  11.2<span className="md-math-unit">kg</span>
+                </span>
+                <span className="md-math-op">·</span>
+                <span className="md-math-frac">
+                  <span className="md-math-num">
+                    <span className="md-math-var">
+                      v<sub>k</sub>
+                      <sup>2</sup>
+                    </span>
+                    <span className="md-math-op">−</span>
+                    <span className="md-math-var">
+                      v<sub>k−1</sub>
+                      <sup>2</sup>
+                    </span>
+                  </span>
+                  <span className="md-math-den">
+                    Δ<span className="md-math-var">t</span>
+                  </span>
+                </span>
+              </div>
+              <p className="md-eq-desc">
+                Kinetic energy rate of change of the 11.2 kg effective rotational inertia. Positive
+                when sprinting up in speed, negative when coasting down, zero at steady speed.
+              </p>
+            </div>
+
+            {/* 6. Total Power */}
+            <div className="md-eq-card">
+              <div className="md-eq-header">
+                <span className="md-eq-title">6. Total Reported Power</span>
+                <span className="md-eq-live">{Math.round(op.totalWatts)} W</span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-var">
+                  P<sub>total</sub>
+                </span>
+                <span className="md-math-op">=</span>
+                <span className="md-math-fn">max</span>
+                <span>(0,</span>
+                <span className="md-math-var">
+                  P<sub>base</sub>
+                </span>
+                <span className="md-math-op">+</span>
+                <span className="md-math-var">
+                  P<sub>mag</sub>
+                </span>
+                <span className="md-math-op">+</span>
+                <span className="md-math-var">
+                  P<sub>accel</sub>
+                </span>
+                <span>)</span>
+              </div>
+              <p className="md-eq-desc">
+                Sums base drag, eddy braking, and flywheel acceleration, floored at 0 W so coasting
+                deceleration never reports negative watts.
+              </p>
+            </div>
+
+            {/* 7. Virtual Drum Thermal ODE */}
+            <div className="md-eq-card wide">
+              <div className="md-eq-header">
+                <span className="md-eq-title">7. Virtual Drum Thermal Model (1-State ODE)</span>
+                <span className="md-eq-live">ΔT = +{settings.drumDeltaTC.toFixed(0)} °C</span>
+              </div>
+              <div className="md-eq-formula">
+                <span className="md-math-frac">
+                  <span className="md-math-num">
+                    <span className="md-math-var">d</span>(Δ<span className="md-math-var">T</span>)
+                  </span>
+                  <span className="md-math-den">
+                    <span className="md-math-var">dt</span>
+                  </span>
+                </span>
+                <span className="md-math-op">=</span>
+                <span className="md-math-frac">
+                  <span className="md-math-num">
+                    <span className="md-math-var">
+                      P<sub>mag</sub>
+                    </span>
+                    <span className="md-math-op">−</span>
+                    <span>(1.14</span>
+                    <span className="md-math-op">+</span>
+                    <span>0.504</span>
+                    <span className="md-math-op">·</span>
+                    <span className="md-math-var">v</span>)
+                    <span className="md-math-op">·</span>
+                    Δ<span className="md-math-var">T</span>
+                  </span>
+                  <span className="md-math-den">
+                    2383<span className="md-math-unit">J/K</span>
+                  </span>
+                </span>
+              </div>
+              <p className="md-eq-desc">
+                Tracks real-time drum temperature rise in firmware without a physical thermistor:
+                eddy power heats the aluminum drum (2383 J/K heat capacity) while convective airflow
+                (<code>1.14 + 0.504 · v</code> W/K) cools it faster at higher wheel speeds.
+              </p>
+            </div>
           </div>
         </details>
       </section>
