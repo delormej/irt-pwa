@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { InfoIcon } from './m3/Icons';
 
 export type SettingSource = 'calibration' | 'manual';
@@ -17,7 +17,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'ca_drag',
     name: 'Drag',
-    whereFound: 'FE-C Settings (0xF2) / Legacy Subpage 30',
+    whereFound: 'FE-C IRT Settings (0xF2)',
     source: 'calibration',
     sourceDetail: 'Measured by calibration (can be edited manually)',
     defaultUnit: '0.015728 (default)',
@@ -27,7 +27,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'ca_rr',
     name: 'Rolling Resistance (RR)',
-    whereFound: 'FE-C Settings (0xF2) / Legacy Subpage 31',
+    whereFound: 'FE-C IRT Settings (0xF2)',
     source: 'calibration',
     sourceDetail: 'Measured by coastdown calibration (can be edited manually)',
     defaultUnit: '15.018 N (default)',
@@ -37,7 +37,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'servo_offset',
     name: 'Servo Offset',
-    whereFound: 'FE-C Settings (0xF2) / Legacy Subpage 23',
+    whereFound: 'FE-C IRT Settings (0xF2)',
     source: 'manual',
     sourceDetail: 'Set manually at factory or when servicing the servo',
     defaultUnit: '0 (whole number)',
@@ -47,7 +47,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'gap_offset',
     name: 'Magnet Gap Offset',
-    whereFound: 'Legacy Subpage 32',
+    whereFound: 'Bike Power (Subpage 32)',
     source: 'calibration',
     sourceDetail: 'Measured by magnet calibration or factory setup',
     defaultUnit: '0 = 100% strength (0.1% per step)',
@@ -57,7 +57,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'user_bike_weight',
     name: 'Rider & Bike Weight',
-    whereFound: 'FE-C User Config (0x37) / Legacy Subpage 18',
+    whereFound: 'FE-C User Config (0x37)',
     source: 'manual',
     sourceDetail: 'Entered manually (or sent by apps like Zwift)',
     defaultUnit: 'kg or lbs (converted automatically)',
@@ -67,7 +67,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'wheel_size_mm',
     name: 'Wheel Size',
-    whereFound: 'FE-C User Config (0x37) / Legacy Subpage 19',
+    whereFound: 'Bike Power (Subpage 19)',
     source: 'manual',
     sourceDetail: 'Entered manually',
     defaultUnit: 'Millimeters (e.g. 2096–2107 mm)',
@@ -127,7 +127,7 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
   {
     id: 'settings_flags',
     name: 'Device Feature Flags',
-    whereFound: 'FE-C Settings (0xF2) / Legacy Subpage 17',
+    whereFound: 'Bike Power (Subpage 17)',
     source: 'manual',
     sourceDetail: 'Toggled manually',
     defaultUnit: 'Checkboxes',
@@ -148,8 +148,29 @@ export const SETTINGS_REFERENCE: SettingReferenceEntry[] = [
 
 type FilterMode = 'all' | SettingSource;
 
-export function SettingsReferenceCard() {
+interface SettingsReferenceModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function SettingsReferenceModal({ open, onClose }: SettingsReferenceModalProps) {
   const [filter, setFilter] = useState<FilterMode>('all');
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
 
   const visibleRows =
     filter === 'all'
@@ -160,15 +181,31 @@ export function SettingsReferenceCard() {
   const manCount = SETTINGS_REFERENCE.filter((r) => r.source === 'manual').length;
 
   return (
-    <section className="md-card md-span-2" aria-label="Device Settings Reference">
-      <div className="md-card-header">
-        <div className="md-card-title-group">
-          <span className="md-card-icon">
-            <InfoIcon size={22} />
-          </span>
-          <h2>Settings Reference (Calibration vs. Manual)</h2>
+    <div
+      className="md-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <section
+        className="md-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-ref-title"
+      >
+        <div className="md-modal-header">
+          <div className="md-card-title-group">
+            <span className="md-card-icon">
+              <InfoIcon size={22} />
+            </span>
+            <h2 id="settings-ref-title">Settings Reference</h2>
+          </div>
+          <button type="button" className="md-btn md-btn-tonal sm" onClick={onClose}>
+            Close
+          </button>
         </div>
-        <div className="md-row">
+
+        <div className="md-modal-filters">
           <button
             type="button"
             className={`md-filter-chip ${filter === 'all' ? 'selected' : ''}`}
@@ -191,42 +228,65 @@ export function SettingsReferenceCard() {
             Manual ({manCount})
           </button>
         </div>
-      </div>
 
-      <div className="md-table-wrap">
-        <table className="md-table">
-          <thead>
-            <tr>
-              <th>Setting</th>
-              <th>Where in Settings</th>
-              <th>Set By</th>
-              <th>Default / Units</th>
-              <th>What It Does</th>
-            </tr>
-          </thead>
-          <tbody>
+        <div className="md-modal-body">
+          {/* Desktop table view */}
+          <div className="md-table-wrap md-ref-desktop">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  <th>Setting</th>
+                  <th>Set By</th>
+                  <th>Default / Units</th>
+                  <th>What It Does</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRows.map((row) => (
+                  <tr key={row.id}>
+                    <td>
+                      <strong>{row.name}</strong>
+                      <div className="md-table-sub md-mono">{row.whereFound}</div>
+                    </td>
+                    <td>
+                      <span
+                        className={`md-chip ${row.source === 'calibration' ? 'tertiary' : 'primary'}`}
+                        title={row.sourceDetail}
+                      >
+                        {row.source === 'calibration' ? 'Calibration' : 'Manual'}
+                      </span>
+                      <div className="md-table-sub">{row.sourceDetail}</div>
+                    </td>
+                    <td className="md-mono">{row.defaultUnit}</td>
+                    <td>{row.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile card list view (zero horizontal scroll) */}
+          <div className="md-ref-mobile">
             {visibleRows.map((row) => (
-              <tr key={row.id}>
-                <td>
+              <article className="md-ref-card" key={row.id}>
+                <div className="md-ref-card-top">
                   <strong>{row.name}</strong>
-                </td>
-                <td className="md-mono">{row.whereFound}</td>
-                <td>
                   <span
                     className={`md-chip ${row.source === 'calibration' ? 'tertiary' : 'primary'}`}
-                    title={row.sourceDetail}
                   >
                     {row.source === 'calibration' ? 'Calibration' : 'Manual'}
                   </span>
-                  <div className="md-table-sub">{row.sourceDetail}</div>
-                </td>
-                <td className="md-mono">{row.defaultUnit}</td>
-                <td>{row.description}</td>
-              </tr>
+                </div>
+                <div className="md-ref-card-meta">
+                  <span>{row.whereFound}</span>
+                  <span>Default: {row.defaultUnit}</span>
+                </div>
+                <p className="md-ref-card-desc">{row.description}</p>
+              </article>
             ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }
