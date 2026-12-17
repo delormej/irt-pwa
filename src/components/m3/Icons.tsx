@@ -203,6 +203,14 @@ export function ReplayIcon(props: IconProps) {
   );
 }
 
+export function InsightsIcon(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="m21 8-2.06 2.06a1 1 0 0 1-1.41 0L15 7.53l-4.29 4.3a1 1 0 0 1-1.42 0L7 9.53l-3.29 3.3a1 1 0 1 1-1.42-1.42l4-4a1 1 0 0 1 1.42 0L10 9.71l4.29-4.3a1 1 0 0 1 1.42 0L18.24 8l1.35-1.35A1 1 0 0 1 21 8zM3 19h18v-2H3v2z" />
+    </SvgIcon>
+  );
+}
+
 export function SignalBarsIcon({
   level,
   size = 16,

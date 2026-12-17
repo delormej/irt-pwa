@@ -56,6 +56,7 @@ import {
 } from './ant/settingsValidation';
 import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
+import { ServoModelExplorerView } from './components/ServoModelExplorerView';
 import { SettingsReferenceModal } from './components/SettingsReferenceCard';
 import {
   BikeIcon,
@@ -63,6 +64,7 @@ import {
   BoltIcon,
   CheckIcon,
   InfoIcon,
+  InsightsIcon,
   MemoryIcon,
   MoonIcon,
   RecordDotIcon,
@@ -151,7 +153,7 @@ const SETTINGS_OPTIONS = [
   },
 ];
 
-type NavTab = 'ride' | 'calibration' | 'bench';
+type NavTab = 'ride' | 'calibration' | 'explorer' | 'bench';
 type ThemeMode = 'dark' | 'light';
 
 const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; title: string }[] = [
@@ -161,6 +163,12 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; title: string 
     label: 'Calibration Lab',
     shortLabel: 'Calibrate',
     title: 'Calibration Lab',
+  },
+  {
+    id: 'explorer',
+    label: 'Model Explorer',
+    shortLabel: 'Model',
+    title: 'Magnet Servo Model Explorer',
   },
   { id: 'bench', label: 'Bench & Settings', shortLabel: 'Bench', title: 'Bench & Settings' },
 ];
@@ -603,10 +611,11 @@ export function App() {
   const renderNavIcon = (id: NavTab) => {
     if (id === 'ride') return <BikeIcon size={22} />;
     if (id === 'calibration') return <ScienceIcon size={22} />;
+    if (id === 'explorer') return <InsightsIcon size={22} />;
     return <TuneIcon size={22} />;
   };
 
-  const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[2];
+  const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[3];
 
   const handleToggleUsb = () => {
     if (!ant.stickConnected) {
@@ -956,6 +965,18 @@ export function App() {
                 setServoInput(pos);
                 await ant.moveServo(pos);
               }}
+            />
+          ) : activeTab === 'explorer' ? (
+            <ServoModelExplorerView
+              activeDevice={ant.activeDevice}
+              extraInfo={ant.extraInfo}
+              telemetry={ant.telemetry}
+              legacyCal={ant.legacyCal}
+              fecSettings={ant.fecSettings}
+              fecUserConfig={ant.fecUserConfig}
+              fecPowerAdjust={ant.fecPowerAdjust}
+              weightUnit={weightUnit}
+              onWeightUnitChange={handleWeightUnitChange}
             />
           ) : (
             <div className="md-grid">

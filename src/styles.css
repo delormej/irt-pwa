@@ -1979,3 +1979,280 @@ fieldset.md-field-group:disabled {
   line-height: 1.45;
   color: var(--md-sys-color-on-surface);
 }
+
+/* ==========================================================================
+   Magnet Servo Model Explorer
+   ========================================================================== */
+.md-explorer-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (min-width: 960px) {
+  .md-explorer-hero-grid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    align-items: start;
+  }
+}
+
+.md-explorer-live-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.md-explorer-schematic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.md-explorer-schematic-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.md-explorer-subhead {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.md-explorer-diagram-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.md-explorer-recipe {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.md-explorer-recipe-bar {
+  display: flex;
+  width: 100%;
+  height: 12px;
+  border-radius: var(--md-sys-shape-corner-full);
+  overflow: hidden;
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+.md-explorer-recipe-base {
+  height: 100%;
+  background: var(--md-sys-color-secondary);
+  transition: width 160ms var(--md-sys-motion-easing-standard);
+}
+
+.md-explorer-recipe-mag {
+  height: 100%;
+  background: var(--md-ext-color-warning);
+  transition: width 160ms var(--md-sys-motion-easing-standard);
+}
+
+.md-explorer-recipe-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.8125rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md-explorer-recipe-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.md-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.md-dot.base {
+  background: var(--md-sys-color-secondary);
+}
+
+.md-dot.mag {
+  background: var(--md-ext-color-warning);
+}
+
+.md-dot.total {
+  background: var(--md-sys-color-primary);
+}
+
+.md-explorer-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.md-explorer-chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.md-explorer-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.78rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.md-legend-line {
+  display: inline-block;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.md-legend-line.active {
+  background: var(--md-sys-color-primary);
+}
+
+.md-legend-line.base {
+  border-top: 2px dashed var(--md-sys-color-secondary);
+  height: 0;
+}
+
+.md-legend-line.ceiling {
+  border-top: 2px dashed var(--md-ext-color-warning);
+  height: 0;
+}
+
+.md-legend-line.target {
+  border-top: 2px dotted var(--md-sys-color-tertiary);
+  height: 0;
+}
+
+.md-legend-dot.level {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--md-sys-color-tertiary);
+}
+
+.md-explorer-thermal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.md-explorer-warmup-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--md-sys-color-surface-container);
+  border-radius: var(--md-sys-shape-corner-medium);
+}
+
+.md-explorer-warmup-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.875rem;
+}
+
+.md-explorer-warmup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: 8px;
+}
+
+.md-explorer-warmup-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--md-sys-color-surface-container-high);
+  border-radius: var(--md-sys-shape-corner-small);
+  font-size: 0.78rem;
+}
+
+.md-explorer-steps-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+@media (min-width: 680px) {
+  .md-explorer-steps-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1120px) {
+  .md-explorer-steps-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.md-explorer-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  background: var(--md-sys-color-surface-container);
+  border-radius: var(--md-sys-shape-corner-large);
+}
+
+.md-explorer-step-card h3 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.md-explorer-step-card p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.48;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md-explorer-math-details {
+  background: var(--md-sys-color-surface-container);
+  border-radius: var(--md-sys-shape-corner-medium);
+  padding: 10px 14px;
+  font-size: 0.84rem;
+}
+
+.md-explorer-math-details summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--md-sys-color-primary);
+}
+
+.md-explorer-math-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--md-sys-color-on-surface);
+}
