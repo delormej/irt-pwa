@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createWakeLockController,
+  shouldHoldWakeLock,
   VisibilityDocumentLike,
   WakeLockLike,
   WakeLockSentinelLike,
@@ -187,5 +188,44 @@ describe('createWakeLockController', () => {
       active: false,
       error: 'Battery saver enabled',
     });
+  });
+});
+
+describe('shouldHoldWakeLock', () => {
+  it('holds wake lock on ride and calibration tabs', () => {
+    expect(
+      shouldHoldWakeLock({ activeTab: 'ride', dfuFlashing: false, spinDownStage: 'idle' }),
+    ).toBe(true);
+    expect(
+      shouldHoldWakeLock({ activeTab: 'calibration', dfuFlashing: false, spinDownStage: 'idle' }),
+    ).toBe(true);
+    expect(
+      shouldHoldWakeLock({ activeTab: 'bench', dfuFlashing: false, spinDownStage: 'idle' }),
+    ).toBe(false);
+    expect(
+      shouldHoldWakeLock({ activeTab: 'explorer', dfuFlashing: false, spinDownStage: 'idle' }),
+    ).toBe(false);
+  });
+
+  it('holds wake lock while BLE DFU flashing is active on any tab', () => {
+    expect(
+      shouldHoldWakeLock({ activeTab: 'bench', dfuFlashing: true, spinDownStage: 'idle' }),
+    ).toBe(true);
+    expect(
+      shouldHoldWakeLock({ activeTab: 'explorer', dfuFlashing: true, spinDownStage: 'idle' }),
+    ).toBe(true);
+  });
+
+  it('holds wake lock during active spin-down calibration stages even off the calibration tab', () => {
+    for (const stage of ['starting', 'warmup', 'accel', 'coast'] as const) {
+      expect(
+        shouldHoldWakeLock({ activeTab: 'bench', dfuFlashing: false, spinDownStage: stage }),
+      ).toBe(true);
+    }
+    for (const stage of ['idle', 'passed', 'failed'] as const) {
+      expect(
+        shouldHoldWakeLock({ activeTab: 'bench', dfuFlashing: false, spinDownStage: stage }),
+      ).toBe(false);
+    }
   });
 });

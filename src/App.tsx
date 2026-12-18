@@ -97,7 +97,7 @@ import {
 } from './components/m3/Icons';
 import { MdSwitch } from './components/m3/MdSwitch';
 import { useAntDevice } from './hooks/useAntDevice';
-import { useWakeLock } from './hooks/useWakeLock';
+import { shouldHoldWakeLock, useWakeLock } from './hooks/useWakeLock';
 
 const DEVICE_TYPE_LABELS: Record<number, string> = {
   [DeviceType.BIKE_POWER]: 'Bike Power (0x0B)',
@@ -218,7 +218,6 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('bench');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [navHidden, setNavHidden] = useState<boolean>(getInitialNavHidden);
-  const wakeLock = useWakeLock(activeTab === 'ride' || activeTab === 'calibration');
   const {
     needRefresh: [pwaNeedRefresh, setPwaNeedRefresh],
     updateServiceWorker,
@@ -325,6 +324,14 @@ export function App() {
   const [selectedReleaseTag, setSelectedReleaseTag] = useState('');
   const [selectedAssetName, setSelectedAssetName] = useState('');
   const webBleSupported = isWebBluetoothSupported();
+
+  const wakeLock = useWakeLock(
+    shouldHoldWakeLock({
+      activeTab,
+      dfuFlashing,
+      spinDownStage: ant.spinDownStage,
+    }),
+  );
 
   const selectedGhRelease =
     ghReleases.find((r) => r.tagName === selectedReleaseTag) ?? ghReleases[0] ?? null;
@@ -2327,10 +2334,15 @@ export function App() {
                     </span>
                     <h2>Firmware Update (BLE DFU · Bootloader v1.3+)</h2>
                   </div>
-                  <span className={`md-chip ${webBleSupported ? 'ok' : 'warn'}`}>
-                    <BluetoothIcon size={16} />
-                    {webBleSupported ? 'Web Bluetooth Ready' : 'Web Bluetooth Unavailable'}
-                  </span>
+                  <div className="md-row">
+                    {dfuFlashing && wakeLock.active && (
+                      <span className="md-chip ok">Screen Awake</span>
+                    )}
+                    <span className={`md-chip ${webBleSupported ? 'ok' : 'warn'}`}>
+                      <BluetoothIcon size={16} />
+                      {webBleSupported ? 'Web Bluetooth Ready' : 'Web Bluetooth Unavailable'}
+                    </span>
+                  </div>
                 </div>
 
                 {!webBleSupported && (

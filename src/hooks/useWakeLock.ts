@@ -1,4 +1,24 @@
 import { useEffect, useState } from 'react';
+import { SpinDownUiStage } from '../ant/irtProtocol';
+
+export function shouldHoldWakeLock(params: {
+  activeTab: string;
+  dfuFlashing: boolean;
+  spinDownStage: SpinDownUiStage;
+}): boolean {
+  if (params.activeTab === 'ride' || params.activeTab === 'calibration') {
+    return true;
+  }
+  if (params.dfuFlashing) {
+    return true;
+  }
+  return (
+    params.spinDownStage === 'starting' ||
+    params.spinDownStage === 'warmup' ||
+    params.spinDownStage === 'accel' ||
+    params.spinDownStage === 'coast'
+  );
+}
 
 export interface WakeLockSentinelLike {
   readonly released: boolean;
