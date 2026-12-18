@@ -3,6 +3,7 @@ import { SERVO_LIMITS } from '../ant/irtProtocol';
 import {
   DEFAULT_THERMAL_DURATION_MIN,
   DEFAULT_THERMAL_SERVO,
+  DEFAULT_TIRE_WARMUP_MIN,
   MPS_TO_MPH,
   buildAllProtocols,
   buildProtocol,
@@ -10,9 +11,11 @@ import {
 import {
   CALIBRATION_CSV_HEADER,
   CalibrationSampleRow,
+  ROLLER_PM_DISABLED_ID,
   TelemetrySnapshot,
   abortSession,
   buildCalibrationCsv,
+  buildRollerPmOverride,
   canShareCsvFiles,
   createIdleSession,
   escapeCsvField,
@@ -46,6 +49,7 @@ describe('Calibration protocols', () => {
     const all = buildAllProtocols();
     expect(all.map((p) => p.id)).toEqual([
       'full_suite',
+      'verification_ride',
       'thermal_soak',
       'coastdown',
       'speed_sweep',
@@ -57,10 +61,27 @@ describe('Calibration protocols', () => {
     }
   });
 
-  it('chains all 4 protocols in cold-drum order inside full_suite', () => {
+  it('prepends a 5-min Mag-OFF tire warm-up to every protocol by default (and allows disabling or customizing)', () => {
+    for (const proto of buildAllProtocols()) {
+      expect(proto.steps[0].targetServo).toBe(SERVO_LIMITS.PARKED_OFF);
+      expect(proto.steps[0].targetSpeedMph).toBe(15);
+      expect(proto.steps[0].durationSec).toBe(DEFAULT_TIRE_WARMUP_MIN * 60);
+    }
+
+    const custom = buildProtocol('coastdown', { tireWarmupMin: 7 });
+    expect(custom.steps[0].durationSec).toBe(7 * 60);
+    expect(custom.estimatedMinutes).toBe(10);
+
+    const skipped = buildProtocol('coastdown', { includeTireWarmup: false });
+    expect(skipped.steps[0].phase).toBe('spinup');
+    expect(skipped.estimatedMinutes).toBe(3);
+  });
+
+  it('chains all 4 protocols in cold-drum order inside full_suite with a single Mag-OFF tire warm-up', () => {
     const suite = buildProtocol('full_suite');
-    // 2 thermal + 10 coastdown + 11 speed_sweep + 9 sprints + 3 transitions = 35 steps
-    expect(suite.steps).toHaveLength(35);
+    // 1 tire_warmup + 2 thermal + 10 coastdown + 11 speed_sweep + 9 sprints + 3 transitions = 36 steps
+    expect(suite.steps).toHaveLength(36);
+    expect(suite.steps.filter((s) => s.id.includes('tire_warmup'))).toHaveLength(1);
     const thermalIdx = suite.steps.findIndex((s) => s.id.startsWith('thermal_soak__'));
     const coastIdx = suite.steps.findIndex((s) => s.id.startsWith('coastdown__'));
     const sweepIdx = suite.steps.findIndex((s) => s.id.startsWith('speed_sweep__'));
@@ -72,8 +93,8 @@ describe('Calibration protocols', () => {
     expect(suite.steps.some((s) => s.id.includes('servo_900_mph_30'))).toBe(false);
   });
 
-  it('defines coastdown with 3x mag-off (2000) and 2x mag-1100 spinup+coastdown pairs', () => {
-    const proto = buildProtocol('coastdown');
+  it('defines coastdown with tire warm-up plus 3x mag-off (2000) and 2x mag-1100 spinup+coastdown pairs', () => {
+    const proto = buildProtocol('coastdown', { includeTireWarmup: false });
     expect(proto.steps).toHaveLength(10);
 
     // First 6 steps (3 pairs): servo 2000
@@ -96,7 +117,7 @@ describe('Calibration protocols', () => {
   });
 
   it('defines speed_sweep across realistic 1300/1100/900 ranges and optional 1450', () => {
-    const defaultSweep = buildProtocol('speed_sweep');
+    const defaultSweep = buildProtocol('speed_sweep', { includeTireWarmup: false });
     expect(defaultSweep.steps).toHaveLength(11); // 5 (1300) + 4 (1100) + 2 (900)
     expect(defaultSweep.steps[0].targetServo).toBe(1300);
     expect(defaultSweep.steps[0].targetSpeedMph).toBe(10);
@@ -109,13 +130,16 @@ describe('Calibration protocols', () => {
     expect(defaultSweep.steps.some((s) => s.id === 'servo_900_mph_25')).toBe(false);
     expect(defaultSweep.steps.some((s) => s.id === 'servo_900_mph_30')).toBe(false);
 
-    const withLowRes = buildProtocol('speed_sweep', { includeLowResCheck: true });
+    const withLowRes = buildProtocol('speed_sweep', {
+      includeLowResCheck: true,
+      includeTireWarmup: false,
+    });
     expect(withLowRes.steps).toHaveLength(16); // +5 (1450: 10..30 mph)
     expect(withLowRes.steps[0].targetServo).toBe(1450);
   });
 
   it('defines sprints protocol with 3x (15s steady -> 5s sprint -> 10s coast) at servo 1100', () => {
-    const proto = buildProtocol('sprints');
+    const proto = buildProtocol('sprints', { includeTireWarmup: false });
     expect(proto.steps).toHaveLength(9);
     for (let c = 0; c < 3; c++) {
       const base = c * 3;
@@ -135,19 +159,31 @@ describe('Calibration protocols', () => {
 
   it('defines thermal_soak with configurable servo & duration and clamps out-of-range values', () => {
     const def = buildProtocol('thermal_soak');
-    expect(def.steps).toHaveLength(2);
-    expect(def.steps[0].targetServo).toBe(DEFAULT_THERMAL_SERVO);
-    expect(def.steps[0].durationSec).toBe(DEFAULT_THERMAL_DURATION_MIN * 60);
-    expect(def.steps[1].phase).toBe('cooldown');
-    expect(def.steps[1].targetServo).toBe(SERVO_LIMITS.PARKED_OFF);
-    expect(def.steps[1].durationSec).toBe(180);
+    expect(def.steps).toHaveLength(3);
+    expect(def.steps[0].id).toBe('tire_warmup');
+    expect(def.steps[0].targetServo).toBe(SERVO_LIMITS.PARKED_OFF);
+    expect(def.steps[0].durationSec).toBe(DEFAULT_TIRE_WARMUP_MIN * 60);
+    expect(def.steps[1].targetServo).toBe(DEFAULT_THERMAL_SERVO);
+    expect(def.steps[1].durationSec).toBe(DEFAULT_THERMAL_DURATION_MIN * 60);
+    expect(def.steps[2].phase).toBe('cooldown');
+    expect(def.steps[2].targetServo).toBe(SERVO_LIMITS.PARKED_OFF);
+    expect(def.steps[2].durationSec).toBe(180);
 
-    const custom = buildProtocol('thermal_soak', { thermalServo: 950, thermalDurationMin: 20 });
+    const custom = buildProtocol('thermal_soak', {
+      thermalServo: 950,
+      thermalDurationMin: 20,
+      includeTireWarmup: false,
+    });
+    expect(custom.steps).toHaveLength(2);
     expect(custom.steps[0].targetServo).toBe(950);
     expect(custom.steps[0].durationSec).toBe(1200);
     expect(custom.estimatedMinutes).toBe(23);
 
-    const clamped = buildProtocol('thermal_soak', { thermalServo: 100, thermalDurationMin: 999 });
+    const clamped = buildProtocol('thermal_soak', {
+      thermalServo: 100,
+      thermalDurationMin: 999,
+      includeTireWarmup: false,
+    });
     expect(clamped.steps[0].targetServo).toBe(SERVO_LIMITS.MAX_RESISTANCE);
     expect(clamped.steps[0].durationSec).toBe(60 * 60);
   });
@@ -155,7 +191,7 @@ describe('Calibration protocols', () => {
 
 describe('Calibration session state machine', () => {
   it('starts idle, dispatches initial servo on start, and auto-advances spinup & coastdown', () => {
-    const proto = buildProtocol('coastdown');
+    const proto = buildProtocol('coastdown', { includeTireWarmup: false });
     const idle = createIdleSession(proto);
     expect(idle.status).toBe('idle');
     expect(idle.samples).toHaveLength(0);
@@ -201,7 +237,11 @@ describe('Calibration session state machine', () => {
   });
 
   it('completes timed hold steps and parks servo at 2000 on final step completion', () => {
-    const proto = buildProtocol('thermal_soak', { thermalServo: 1050, thermalDurationMin: 1 });
+    const proto = buildProtocol('thermal_soak', {
+      thermalServo: 1050,
+      thermalDurationMin: 1,
+      includeTireWarmup: false,
+    });
     let res = startSession(proto, 1_000);
     expect(res.servoCommand).toBe(1050);
 
@@ -251,7 +291,7 @@ describe('Calibration session state machine', () => {
   });
 
   it('supports skip, repeat, and abort while preserving collected samples', () => {
-    const proto = buildProtocol('sprints');
+    const proto = buildProtocol('sprints', { includeTireWarmup: false });
     let res = startSession(proto, 0);
     res = tickSession(res.state, 4_000, makeTelemetry());
     expect(res.state.samples).toHaveLength(1);
@@ -387,5 +427,96 @@ describe('Calibration CSV Web Share API', () => {
     vi.stubGlobal('navigator', { share, canShare });
 
     await expect(shareCsvFile('irt-cal-full_suite.csv', 'a,b\n')).resolves.toBe('cancelled');
+  });
+});
+
+describe('Phase 5.2 Verification Ride & ERG step transitions', () => {
+  it('builds verification_ride with 42 min curriculum (5 min Mag-OFF tire warm-up + sweet-spot, ERG, sprints, coastdowns, thermal check)', () => {
+    const proto = buildProtocol('verification_ride');
+    expect(proto.id).toBe('verification_ride');
+    expect(proto.estimatedMinutes).toBe(42);
+    const totalSec = proto.steps.reduce((sum, s) => sum + (s.durationSec ?? 0), 0);
+    expect(totalSec).toBe(42 * 60);
+    expect(proto.steps[0].id).toBe('verify_warmup_easy');
+    expect(proto.steps[0].durationSec).toBe(DEFAULT_TIRE_WARMUP_MIN * 60);
+    expect(proto.steps[0].targetServo).toBe(SERVO_LIMITS.PARKED_OFF);
+
+    expect(proto.steps.some((s) => s.id.includes('warmup'))).toBe(true);
+    expect(proto.steps.some((s) => s.id.includes('sweetspot'))).toBe(true);
+    const ergSteps = proto.steps.filter((s) => s.phase === 'erg');
+    expect(ergSteps.map((s) => s.targetPowerW)).toEqual([150, 220, 275, 140]);
+    expect(proto.steps.filter((s) => s.phase === 'sprint')).toHaveLength(3);
+    expect(proto.steps.filter((s) => s.phase === 'coastdown')).toHaveLength(3);
+    expect(proto.steps.some((s) => s.id === 'verify_thermal_check')).toBe(true);
+  });
+
+  it('emits ergCommand on ERG steps, clears target_servo in CSV, and re-emits servoCommand when returning to servo steps', () => {
+    const proto = buildProtocol('verification_ride');
+    let res = startSession(proto, 1000);
+    expect(res.servoCommand).toBe(SERVO_LIMITS.PARKED_OFF);
+    expect(res.ergCommand).toBeNull();
+
+    // Advance to first ERG step (verify_erg_150w at index 7)
+    const ergIndex = proto.steps.findIndex((s) => s.id === 'verify_erg_150w');
+    expect(ergIndex).toBeGreaterThan(0);
+    for (let i = 0; i < ergIndex - 1; i++) {
+      res = nextStep(res.state, 2000 + i * 1000, false);
+    }
+    res = nextStep(res.state, 10000, false);
+    expect(getCurrentStep(res.state)?.id).toBe('verify_erg_150w');
+    expect(res.ergCommand).toBe(150);
+    expect(res.servoCommand).toBeNull();
+
+    // Record a sample during ERG step -> target_servo is blank in CSV
+    res = tickSession(res.state, 10250, makeTelemetry(), { recordSample: true });
+    expect(res.state.samples).toHaveLength(1);
+    expect(res.state.samples[0].targetServo).toBeNull();
+    const csv = buildCalibrationCsv(res.state.samples);
+    const dataRow = csv.trim().split('\n')[1].split(',');
+    expect(dataRow[6]).toBe(''); // target_servo column
+
+    // Advance through remaining ERG steps and back to pre-sprint servo step
+    res = nextStep(res.state, 20000, false); // 220 W
+    expect(res.ergCommand).toBe(220);
+    res = nextStep(res.state, 30000, false); // 275 W
+    expect(res.ergCommand).toBe(275);
+    res = nextStep(res.state, 40000, false); // 140 W
+    expect(res.ergCommand).toBe(140);
+    res = nextStep(res.state, 50000, false); // verify_pre_sprint_rest (servo 1400)
+    expect(res.ergCommand).toBeNull();
+    expect(res.servoCommand).toBe(1400);
+  });
+
+  it('builds RAM-only Page 0xF3 override to disable and restore roller PM pass-through', () => {
+    const existing = {
+      powerMeterId: 40894,
+      adjustSeconds: 5,
+      averageSeconds: 3,
+      servoSmoothingSteps: 4,
+      minAdjustSpeedMps: 40,
+    };
+    const disabled = buildRollerPmOverride(existing, ROLLER_PM_DISABLED_ID);
+    expect(disabled).toEqual({
+      powerMeterId: 0xffff,
+      adjustSeconds: 5,
+      averageSeconds: 3,
+      servoSmoothingSteps: 4,
+      minAdjustSpeedMps: 40,
+      persist: false,
+    });
+
+    const restored = buildRollerPmOverride(existing, 40894);
+    expect(restored.powerMeterId).toBe(40894);
+    expect(restored.persist).toBe(false);
+
+    const fallback = buildRollerPmOverride(null, ROLLER_PM_DISABLED_ID);
+    expect(fallback).toEqual({
+      powerMeterId: 0xffff,
+      adjustSeconds: 3,
+      averageSeconds: 3,
+      servoSmoothingSteps: 4,
+      minAdjustSpeedMps: 40,
+      persist: false,
+    });
   });
 });

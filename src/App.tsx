@@ -939,11 +939,20 @@ export function App() {
               recording={ant.recording}
               extraInfo={ant.extraInfo}
               telemetry={ant.telemetry}
+              fecPowerAdjust={ant.fecPowerAdjust}
               onMoveServo={async (pos) => {
                 setTrainerMode('resistance');
                 setServoInput(pos);
                 await ant.moveServo(pos);
               }}
+              onSetTargetPower={async (watts) => {
+                setTrainerMode('erg');
+                setPowerInput(String(watts));
+                await ant.setTargetPower(watts);
+              }}
+              onWritePowerAdjust={ant.writeFecPowerAdjust}
+              onStartRecording={() => ant.startRecording(false)}
+              onStopRecording={ant.stopRecording}
               onRecordMarker={ant.recordMarker}
             />
           ) : activeTab === 'ride' ? (

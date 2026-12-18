@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BikePowerTelemetry,
+  FecPowerAdjustSettings,
   IrtExtraInfo,
   SERVO_LIMITS,
   TrainerTelemetry,
@@ -11,16 +12,20 @@ import {
   DEFAULT_THERMAL_DURATION_MIN,
   DEFAULT_THERMAL_SERVO,
   DEFAULT_THERMAL_SPEED_MPH,
+  DEFAULT_TIRE_WARMUP_MIN,
   MPS_TO_MPH,
   buildAllProtocols,
   buildProtocol,
 } from '../calibration/protocols';
 import {
   CalibrationSessionState,
+  PowerAdjustWriteParams,
+  ROLLER_PM_DISABLED_ID,
   SessionTransitionResult,
   TelemetrySnapshot,
   abortSession,
   buildCalibrationCsv,
+  buildRollerPmOverride,
   canShareCsvFiles,
   createIdleSession,
   formatCalibrationCsvFilename,
@@ -76,7 +81,12 @@ export interface CalibrationLabViewProps {
   recording?: boolean;
   extraInfo: IrtExtraInfo | null;
   telemetry: TrainerTelemetry;
+  fecPowerAdjust?: FecPowerAdjustSettings | null;
   onMoveServo: (pos: number) => Promise<void>;
+  onSetTargetPower?: (watts: number) => Promise<void>;
+  onWritePowerAdjust?: (opts: PowerAdjustWriteParams) => Promise<void>;
+  onStartRecording?: () => Promise<void>;
+  onStopRecording?: () => Promise<void>;
   onRecordMarker?: (label: string, details?: Record<string, unknown>) => void;
 }
 
@@ -91,7 +101,12 @@ export function CalibrationLabView({
   recording = false,
   extraInfo,
   telemetry,
+  fecPowerAdjust = null,
   onMoveServo,
+  onSetTargetPower,
+  onWritePowerAdjust,
+  onStartRecording,
+  onStopRecording,
   onRecordMarker,
 }: CalibrationLabViewProps) {
   const [selectedProtocolId, setSelectedProtocolId] = useState<CalibrationProtocolId>('full_suite');
@@ -101,10 +116,20 @@ export function CalibrationLabView({
     DEFAULT_THERMAL_DURATION_MIN,
   );
   const [includeLowResCheck, setIncludeLowResCheck] = useState(false);
+  const [includeTireWarmup, setIncludeTireWarmup] = useState(true);
+  const [tireWarmupMin, setTireWarmupMin] = useState<number>(DEFAULT_TIRE_WARMUP_MIN);
   const [voiceCues, setVoiceCues] = useState(true);
+  const [disableRollerPm, setDisableRollerPm] = useState(true);
+  const [autoRecordAntLog, setAutoRecordAntLog] = useState(true);
+  const [preparingSession, setPreparingSession] = useState(false);
   const [servoError, setServoError] = useState<string | null>(null);
   const voiceCuesRef = useRef(voiceCues);
   voiceCuesRef.current = voiceCues;
+  const savedRollerPmIdRef = useRef<number | null>(null);
+  const fecPowerAdjustRef = useRef(fecPowerAdjust);
+  fecPowerAdjustRef.current = fecPowerAdjust;
+  const onWritePowerAdjustRef = useRef(onWritePowerAdjust);
+  onWritePowerAdjustRef.current = onWritePowerAdjust;
 
   const protocolConfig = useMemo(
     () => ({
@@ -112,8 +137,17 @@ export function CalibrationLabView({
       thermalSpeedMph,
       thermalDurationMin,
       includeLowResCheck,
+      includeTireWarmup,
+      tireWarmupMin,
     }),
-    [thermalServo, thermalSpeedMph, thermalDurationMin, includeLowResCheck],
+    [
+      thermalServo,
+      thermalSpeedMph,
+      thermalDurationMin,
+      includeLowResCheck,
+      includeTireWarmup,
+      tireWarmupMin,
+    ],
   );
 
   const allProtocols = useMemo(() => buildAllProtocols(protocolConfig), [protocolConfig]);
@@ -155,6 +189,9 @@ export function CalibrationLabView({
   const onMoveServoRef = useRef(onMoveServo);
   onMoveServoRef.current = onMoveServo;
 
+  const onSetTargetPowerRef = useRef(onSetTargetPower);
+  onSetTargetPowerRef.current = onSetTargetPower;
+
   const onRecordMarkerRef = useRef(onRecordMarker);
   onRecordMarkerRef.current = onRecordMarker;
 
@@ -191,7 +228,9 @@ export function CalibrationLabView({
           result.marker.label === 'calibration_repeat') &&
         nextStepObj
       ) {
-        phrase = nextStepObj.instruction.replace(/MPH/gi, 'miles per hour');
+        phrase = nextStepObj.instruction
+          .replace(/MPH/gi, 'miles per hour')
+          .replace(/(\d+)\s*W\b/g, '$1 watts');
       }
       if (phrase) {
         try {
@@ -214,6 +253,35 @@ export function CalibrationLabView({
         });
       }
     }
+
+    if (result.ergCommand !== null) {
+      if (activeDeviceRef.current && onSetTargetPowerRef.current) {
+        const watts = result.ergCommand;
+        setServoError(null);
+        void onSetTargetPowerRef.current(watts).catch((err) => {
+          setServoError(
+            `ERG ${watts} W command failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+      }
+    }
+
+    // Restore the roller's original PM pairing (RAM-only) when a session ends.
+    if (
+      (result.state.status === 'completed' || result.state.status === 'aborted') &&
+      savedRollerPmIdRef.current !== null &&
+      activeDeviceRef.current &&
+      onWritePowerAdjustRef.current
+    ) {
+      const restoreId = savedRollerPmIdRef.current;
+      savedRollerPmIdRef.current = null;
+      const params = buildRollerPmOverride(fecPowerAdjustRef.current, restoreId);
+      void onWritePowerAdjustRef.current(params).catch((err) => {
+        setServoError(
+          `Restore roller PM (${restoreId}) failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    }
   }, []);
 
   // 4 Hz sampling & auto-transition tick loop while running
@@ -230,10 +298,55 @@ export function CalibrationLabView({
     return () => clearInterval(timer);
   }, [session.status, applyTransition]);
 
-  const handleStart = () => {
+  const disableRollerPowerMeterNow = useCallback(async () => {
+    if (!activeDeviceRef.current || !onWritePowerAdjustRef.current) return;
+    const cur = fecPowerAdjustRef.current;
+    if (
+      savedRollerPmIdRef.current === null &&
+      cur &&
+      cur.powerMeterId !== ROLLER_PM_DISABLED_ID
+    ) {
+      savedRollerPmIdRef.current = cur.powerMeterId;
+    }
+    const params = buildRollerPmOverride(cur, ROLLER_PM_DISABLED_ID);
+    await onWritePowerAdjustRef.current(params);
+  }, []);
+
+  const handleStart = async () => {
     setServoError(null);
-    const proto = buildProtocol(selectedProtocolId, protocolConfig);
-    applyTransition(startSession(proto, Date.now()));
+    setPreparingSession(true);
+    try {
+      if (
+        disableRollerPm &&
+        activeDeviceRef.current &&
+        onWritePowerAdjustRef.current &&
+        (extraInfo?.powerMeterConnected ||
+          fecPowerAdjustRef.current?.powerMeterId !== ROLLER_PM_DISABLED_ID)
+      ) {
+        try {
+          await disableRollerPowerMeterNow();
+        } catch (err) {
+          setServoError(
+            `Disable roller PM pass-through failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      if (autoRecordAntLog && !recording && onStartRecording) {
+        try {
+          await onStartRecording();
+        } catch (err) {
+          setServoError(
+            `Auto-record ANT+ log failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      const proto = buildProtocol(selectedProtocolId, protocolConfig);
+      applyTransition(startSession(proto, Date.now()));
+    } finally {
+      setPreparingSession(false);
+    }
   };
 
   const handlePauseResume = () => {
@@ -312,6 +425,18 @@ export function CalibrationLabView({
     return null;
   })();
 
+  const powerBandStatus = (() => {
+    if (!currentStep || currentStep.targetPowerW === undefined) return null;
+    const liveWatts = telemetry.instantPowerW;
+    if (liveWatts === undefined) return null;
+    const tol = currentStep.powerToleranceW ?? 15;
+    const low = currentStep.targetPowerW - tol;
+    const high = currentStep.targetPowerW + tol;
+    if (liveWatts < low) return 'low';
+    if (liveWatts > high) return 'high';
+    return 'in';
+  })();
+
   const totalSteps = activeProtocol.steps.length;
   const progressPct =
     session.status === 'completed'
@@ -321,7 +446,9 @@ export function CalibrationLabView({
         : 0;
 
   const servoDelta =
-    currentStep && extraInfo ? Math.abs(extraInfo.servoPosition - currentStep.targetServo) : null;
+    currentStep && currentStep.targetServo !== undefined && extraInfo
+      ? Math.abs(extraInfo.servoPosition - currentStep.targetServo)
+      : null;
 
   const wattsDelta =
     powerMeterTelemetry?.instantPowerW !== undefined && telemetry.instantPowerW !== undefined
@@ -362,18 +489,38 @@ export function CalibrationLabView({
                   : 'Disconnected'}
             </span>
             <span className={`md-chip ${pmConnected ? 'tertiary' : 'warn'}`}>
-              Power Meter:{' '}
+              Reference PM:{' '}
               {pmConnected
                 ? `Connected${powerMeterTelemetry?.instantPowerW !== undefined ? ` · ${powerMeterTelemetry.instantPowerW} W` : ''}`
                 : powerMeterConnectionState === 'searching'
                   ? 'Searching…'
                   : 'Not Connected'}
             </span>
+            {trainerConnected && extraInfo && (
+              <span className={`md-chip ${extraInfo.powerMeterConnected ? 'warn' : 'ok'}`}>
+                Roller PM:{' '}
+                {extraInfo.powerMeterConnected ? 'Pass-Through ON' : 'Standalone (Disabled)'}
+              </span>
+            )}
             {screenAwake && <span className="md-chip ok">Screen Awake</span>}
-            {recording && <span className="md-chip ok">ANT+ Log Markers Active</span>}
+            {recording && <span className="md-chip ok">ANT+ Log Active</span>}
           </div>
 
           <div className="md-row">
+            <MdSwitch
+              checked={disableRollerPm}
+              disabled={isSessionActive}
+              onChange={setDisableRollerPm}
+              label="Standalone Roller (Disable Roller PM)"
+              title="Automatically writes Page 0xF3 PM=0xFFFF (RAM-only) on Start so roller_watts reports standalone model power instead of echoing the external power meter, and restores pairing when done"
+            />
+            <MdSwitch
+              checked={autoRecordAntLog}
+              disabled={isSessionActive}
+              onChange={setAutoRecordAntLog}
+              label="Auto-Record .jsonl"
+              title="Automatically start ANT+ JSONL packet & Page 0xF4 boot diagnostic recording on Start"
+            />
             <MdSwitch
               checked={voiceCues}
               onChange={setVoiceCues}
@@ -415,6 +562,45 @@ export function CalibrationLabView({
               <code>pm_watts</code> and <code>pm_cadence</code> will be blank in the exported CSV.
               Pair an external ANT+ Bike Power meter in <strong>Bench &amp; Settings</strong> for
               model fitting.
+            </span>
+          </div>
+        )}
+
+        {trainerConnected && extraInfo?.powerMeterConnected && (
+          <div className="md-banner warn">
+            <span className="md-banner-icon">
+              <WarningIcon size={18} />
+            </span>
+            <span>
+              <strong>Roller PM Pass-Through is ON:</strong> The roller is currently paired to an
+              external ANT+ power meter, so <code>roller_watts</code> echoes the power meter instead
+              of the standalone model.{' '}
+              {disableRollerPm
+                ? 'This will be disabled automatically (RAM-only 0xFFFF) when you click Start.'
+                : 'Enable "Standalone Roller" above or disable it now to measure standalone accuracy.'}
+            </span>
+            {onWritePowerAdjust && !isSessionActive && (
+              <button
+                type="button"
+                className="md-btn md-btn-outlined sm"
+                disabled={busy || preparingSession}
+                onClick={() => void disableRollerPowerMeterNow()}
+              >
+                Disable Roller PM Now
+              </button>
+            )}
+          </div>
+        )}
+
+        {selectedProtocolId === 'verification_ride' && !recording && !autoRecordAntLog && (
+          <div className="md-banner info">
+            <span className="md-banner-icon">
+              <ScienceIcon size={18} />
+            </span>
+            <span>
+              <strong>Phase 5.2 Tip:</strong> Enable <strong>Auto-Record .jsonl</strong> above (or{' '}
+              <strong>Record ANT+ Log</strong> in the top bar) so Page <code>0xF4</code> boot
+              diagnostics and step markers are saved alongside the 4 Hz CSV.
             </span>
           </div>
         )}
@@ -477,6 +663,39 @@ export function CalibrationLabView({
               </button>
             );
           })}
+        </div>
+
+        {/* Tire warm-up option (applies to all protocols; Mag-OFF keeps aluminum drum cold) */}
+        <div className="md-form-grid" style={{ marginTop: 12 }}>
+          <div className="md-field-group">
+            <MdSwitch
+              checked={includeTireWarmup}
+              disabled={isSessionActive}
+              onChange={setIncludeTireWarmup}
+              label="Include Mag-OFF Tire Warm-Up (stabilizes tire Crr while keeping drum cold)"
+              title="Spins at ~15 mph with magnet parked (2000) so tire hysteresis stabilizes without heating the aluminum drum. Disable if your tires are already warm."
+            />
+          </div>
+          {includeTireWarmup && (
+            <div className="md-field-group">
+              <label className="md-field-label" htmlFor="tire-warmup-input">
+                Tire Warm-Up Duration (min · recommended ≥5 min)
+              </label>
+              <input
+                id="tire-warmup-input"
+                type="number"
+                className="md-input"
+                min={1}
+                max={15}
+                step={1}
+                value={tireWarmupMin}
+                disabled={isSessionActive}
+                onChange={(e) =>
+                  setTireWarmupMin(Number(e.target.value) || DEFAULT_TIRE_WARMUP_MIN)
+                }
+              />
+            </div>
+          )}
         </div>
 
         {/* Per-protocol configuration options */}
@@ -610,13 +829,38 @@ export function CalibrationLabView({
             <>
               <div className="md-cal-hero-phase">
                 {session.status === 'paused' ? 'PAUSED · ' : ''}
-                {currentStep.title} · TARGET SERVO {currentStep.targetServo}
+                {currentStep.title} ·{' '}
+                {currentStep.targetPowerW !== undefined
+                  ? `ERG TARGET ${currentStep.targetPowerW} W`
+                  : `TARGET SERVO ${currentStep.targetServo}`}
               </div>
               <div className="md-cal-hero-instruction">{currentStep.instruction}</div>
 
               <div className="md-cal-hero-target-row">
                 {remainingSec !== null && (
                   <div className="md-cal-hero-timer">{formatClock(remainingSec)}</div>
+                )}
+
+                {currentStep.targetPowerW !== undefined && (
+                  <div
+                    className={`md-cal-hero-badge ${
+                      powerBandStatus === 'in'
+                        ? 'band-ok'
+                        : powerBandStatus === 'low' || powerBandStatus === 'high'
+                          ? 'band-warn'
+                          : ''
+                    }`}
+                  >
+                    ERG {currentStep.targetPowerW} W · Now{' '}
+                    {telemetry.instantPowerW !== undefined ? `${telemetry.instantPowerW} W` : '—'}
+                    {powerBandStatus === 'in'
+                      ? ' · ON TARGET'
+                      : powerBandStatus === 'low'
+                        ? ' · PUSH HARDER ↑'
+                        : powerBandStatus === 'high'
+                          ? ' · EASE OFF ↓'
+                          : ''}
+                  </div>
                 )}
 
                 {currentStep.phase === 'spinup' && currentStep.targetMinSpeedMph !== undefined && (
@@ -666,13 +910,15 @@ export function CalibrationLabView({
             <button
               type="button"
               className="md-btn md-btn-filled lg"
-              onClick={handleStart}
-              disabled={busy}
+              onClick={() => void handleStart()}
+              disabled={busy || preparingSession}
             >
               <PlayIcon size={20} />
-              {session.status === 'completed' || session.status === 'aborted'
-                ? `Restart ${selectedProtocol.shortName}`
-                : `Start ${selectedProtocol.shortName}`}
+              {preparingSession
+                ? 'Preparing Roller…'
+                : session.status === 'completed' || session.status === 'aborted'
+                  ? `Restart ${selectedProtocol.shortName}`
+                  : `Start ${selectedProtocol.shortName}`}
             </button>
           ) : (
             <>
@@ -717,6 +963,17 @@ export function CalibrationLabView({
             <button type="button" className="md-btn md-btn-tonal lg" onClick={handleDownloadCsv}>
               <DownloadIcon size={18} />
               Download CSV ({session.samples.length.toLocaleString()})
+            </button>
+          )}
+
+          {!isSessionActive && recording && onStopRecording && (
+            <button
+              type="button"
+              className="md-btn md-btn-outlined lg"
+              onClick={() => void onStopRecording()}
+            >
+              <DownloadIcon size={18} />
+              Stop &amp; Save ANT+ Log (.jsonl)
             </button>
           )}
         </div>
@@ -774,14 +1031,24 @@ export function CalibrationLabView({
             <div className="md-metric-label">Servo (Actual / Target)</div>
             <div className="md-metric-value md-cal-metric-xl tone-warning">
               {extraInfo ? extraInfo.servoPosition : '—'}
-              <span className="md-unit"> / {currentStep ? currentStep.targetServo : '—'}</span>
+              <span className="md-unit">
+                {' '}
+                /{' '}
+                {currentStep
+                  ? currentStep.targetPowerW !== undefined
+                    ? 'ERG'
+                    : currentStep.targetServo
+                  : '—'}
+              </span>
             </div>
             <div className="md-metric-sub">
-              {servoDelta === null
-                ? 'Waiting for extra info'
-                : servoDelta <= 15
-                  ? 'Servo on target'
-                  : `Moving (Δ ${servoDelta})`}
+              {currentStep?.targetPowerW !== undefined
+                ? `ERG target ${currentStep.targetPowerW} W`
+                : servoDelta === null
+                  ? 'Waiting for extra info'
+                  : servoDelta <= 15
+                    ? 'Servo on target'
+                    : `Moving (Δ ${servoDelta})`}
             </div>
           </div>
 
@@ -820,7 +1087,10 @@ export function CalibrationLabView({
                 <span className="md-step-num">{idx + 1}</span>
                 <span className="md-step-title">{step.title}</span>
                 <span className="md-step-meta">
-                  Servo {step.targetServo} ·{' '}
+                  {step.targetPowerW !== undefined
+                    ? `ERG ${step.targetPowerW} W`
+                    : `Servo ${step.targetServo}`}{' '}
+                  ·{' '}
                   {step.durationSec !== undefined
                     ? `${step.durationSec}s`
                     : step.targetMinSpeedMph !== undefined

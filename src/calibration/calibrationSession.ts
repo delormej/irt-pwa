@@ -1,4 +1,4 @@
-import { SERVO_LIMITS } from '../ant/irtProtocol';
+import { FecPowerAdjustSettings, SERVO_LIMITS } from '../ant/irtProtocol';
 import {
   CalibrationPhase,
   CalibrationProtocol,
@@ -6,6 +6,32 @@ import {
   CalibrationStep,
   MPS_TO_MPH,
 } from './protocols';
+
+/** ANT+ Page 0xF3 sentinel that disables the roller's internal Bike Power RX channel. */
+export const ROLLER_PM_DISABLED_ID = 0xffff;
+
+export interface PowerAdjustWriteParams extends FecPowerAdjustSettings {
+  persist: boolean;
+}
+
+/**
+ * Builds a RAM-only (`persist: false`) Page 0xF3 payload to temporarily disable
+ * (or restore) the roller's internal ANT+ power-meter pass-through while
+ * preserving the roller's other ERG/power-adjust parameters.
+ */
+export function buildRollerPmOverride(
+  current: FecPowerAdjustSettings | null,
+  powerMeterId: number,
+): PowerAdjustWriteParams {
+  return {
+    powerMeterId: powerMeterId & 0xffff,
+    adjustSeconds: current?.adjustSeconds ?? 3,
+    averageSeconds: current?.averageSeconds ?? 3,
+    servoSmoothingSteps: current?.servoSmoothingSteps ?? 4,
+    minAdjustSpeedMps: current?.minAdjustSpeedMps ?? 40,
+    persist: false,
+  };
+}
 
 export type SessionStatus = 'idle' | 'running' | 'paused' | 'completed' | 'aborted';
 
@@ -26,7 +52,7 @@ export interface CalibrationSampleRow {
   stepIndex: number;
   stepId: string;
   phase: CalibrationPhase;
-  targetServo: number;
+  targetServo: number | null;
   actualServo: number | null;
   flywheelTicks: number | null;
   rollerSpeedMps: number | null;
@@ -50,6 +76,7 @@ export interface CalibrationSessionState {
   completedSteps: number;
   skippedSteps: number;
   lastCommandedServo: number | null;
+  lastCommandedPowerW: number | null;
   samples: CalibrationSampleRow[];
 }
 
@@ -61,6 +88,7 @@ export interface CalibrationMarker {
 export interface SessionTransitionResult {
   state: CalibrationSessionState;
   servoCommand: number | null;
+  ergCommand: number | null;
   marker: CalibrationMarker | null;
 }
 
@@ -109,7 +137,31 @@ export function createIdleSession(protocol: CalibrationProtocol): CalibrationSes
     completedSteps: 0,
     skippedSteps: 0,
     lastCommandedServo: null,
+    lastCommandedPowerW: null,
     samples: [],
+  };
+}
+
+function buildStepCommands(step: CalibrationStep): {
+  servoCommand: number | null;
+  ergCommand: number | null;
+  lastCommandedServo: number | null;
+  lastCommandedPowerW: number | null;
+} {
+  if (step.targetPowerW !== undefined) {
+    return {
+      servoCommand: null,
+      ergCommand: step.targetPowerW,
+      lastCommandedServo: null,
+      lastCommandedPowerW: step.targetPowerW,
+    };
+  }
+  const targetServo = step.targetServo ?? SERVO_LIMITS.PARKED_OFF;
+  return {
+    servoCommand: targetServo,
+    ergCommand: null,
+    lastCommandedServo: targetServo,
+    lastCommandedPowerW: null,
   };
 }
 
@@ -126,6 +178,7 @@ export function startSession(
         lastTickMs: nowMs,
       },
       servoCommand: SERVO_LIMITS.PARKED_OFF,
+      ergCommand: null,
       marker: {
         label: 'calibration_complete',
         details: { protocolId: protocol.id, samples: 0 },
@@ -134,6 +187,7 @@ export function startSession(
   }
 
   const firstStep = protocol.steps[0];
+  const cmds = buildStepCommands(firstStep);
   return {
     state: {
       status: 'running',
@@ -145,10 +199,12 @@ export function startSession(
       stepElapsedSec: 0,
       completedSteps: 0,
       skippedSteps: 0,
-      lastCommandedServo: firstStep.targetServo,
+      lastCommandedServo: cmds.lastCommandedServo,
+      lastCommandedPowerW: cmds.lastCommandedPowerW,
       samples: [],
     },
-    servoCommand: firstStep.targetServo,
+    servoCommand: cmds.servoCommand,
+    ergCommand: cmds.ergCommand,
     marker: {
       label: 'calibration_start',
       details: {
@@ -156,7 +212,8 @@ export function startSession(
         stepIndex: 0,
         stepId: firstStep.id,
         phase: firstStep.phase,
-        targetServo: firstStep.targetServo,
+        targetServo: firstStep.targetServo ?? null,
+        targetPowerW: firstStep.targetPowerW ?? null,
       },
     },
   };
@@ -210,8 +267,10 @@ function advanceToNextStep(
         completedSteps,
         skippedSteps,
         lastCommandedServo: SERVO_LIMITS.PARKED_OFF,
+        lastCommandedPowerW: null,
       },
       servoCommand: SERVO_LIMITS.PARKED_OFF,
+      ergCommand: null,
       marker: {
         label: 'calibration_complete',
         details: {
@@ -225,8 +284,15 @@ function advanceToNextStep(
   }
 
   const nextStepDef = state.protocol.steps[nextIndex];
-  const servoChanged = nextStepDef.targetServo !== state.lastCommandedServo;
-  const servoCommand = servoChanged ? nextStepDef.targetServo : null;
+  const cmds = buildStepCommands(nextStepDef);
+  const servoCommand =
+    cmds.servoCommand !== null && cmds.servoCommand !== state.lastCommandedServo
+      ? cmds.servoCommand
+      : null;
+  const ergCommand =
+    cmds.ergCommand !== null && cmds.ergCommand !== state.lastCommandedPowerW
+      ? cmds.ergCommand
+      : null;
 
   return {
     state: {
@@ -236,9 +302,11 @@ function advanceToNextStep(
       stepElapsedSec: 0,
       completedSteps,
       skippedSteps,
-      lastCommandedServo: nextStepDef.targetServo,
+      lastCommandedServo: cmds.lastCommandedServo,
+      lastCommandedPowerW: cmds.lastCommandedPowerW,
     },
     servoCommand,
+    ergCommand,
     marker: {
       label: skipped ? 'calibration_step_skipped' : 'calibration_step',
       details: {
@@ -246,7 +314,8 @@ function advanceToNextStep(
         stepIndex: nextIndex,
         stepId: nextStepDef.id,
         phase: nextStepDef.phase,
-        targetServo: nextStepDef.targetServo,
+        targetServo: nextStepDef.targetServo ?? null,
+        targetPowerW: nextStepDef.targetPowerW ?? null,
       },
     },
   };
@@ -259,7 +328,7 @@ export function tickSession(
   options?: { recordSample?: boolean },
 ): SessionTransitionResult {
   if (state.status !== 'running') {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
 
   const step = getCurrentStep(state);
@@ -267,6 +336,7 @@ export function tickSession(
     return {
       state: { ...state, status: 'completed', lastTickMs: nowMs },
       servoCommand: null,
+      ergCommand: null,
       marker: null,
     };
   }
@@ -287,7 +357,7 @@ export function tickSession(
       stepIndex: state.stepIndex,
       stepId: step.id,
       phase: step.phase,
-      targetServo: step.targetServo,
+      targetServo: step.targetServo ?? null,
       actualServo: telemetry.actualServo,
       flywheelTicks: telemetry.flywheelTicks,
       rollerSpeedMps: telemetry.rollerSpeedMps,
@@ -315,6 +385,7 @@ export function tickSession(
   return {
     state: updatedState,
     servoCommand: null,
+    ergCommand: null,
     marker: null,
   };
 }
@@ -324,7 +395,7 @@ export function pauseSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'running') {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
   const dtSec = state.lastTickMs !== null ? Math.max(0, (nowMs - state.lastTickMs) / 1000) : 0;
   return {
@@ -336,6 +407,7 @@ export function pauseSession(
       stepElapsedSec: state.stepElapsedSec + dtSec,
     },
     servoCommand: null,
+    ergCommand: null,
     marker: {
       label: 'calibration_pause',
       details: { protocolId: state.protocol.id, stepIndex: state.stepIndex },
@@ -348,7 +420,7 @@ export function resumeSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'paused') {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
   return {
     state: {
@@ -357,6 +429,7 @@ export function resumeSession(
       lastTickMs: nowMs,
     },
     servoCommand: null,
+    ergCommand: null,
     marker: {
       label: 'calibration_resume',
       details: { protocolId: state.protocol.id, stepIndex: state.stepIndex },
@@ -370,7 +443,7 @@ export function nextStep(
   skipped = false,
 ): SessionTransitionResult {
   if (state.status !== 'running' && state.status !== 'paused') {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
   return advanceToNextStep(state, nowMs, skipped);
 }
@@ -380,20 +453,23 @@ export function repeatStep(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'running' && state.status !== 'paused') {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
   const step = getCurrentStep(state);
   if (!step) {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
+  const cmds = buildStepCommands(step);
   return {
     state: {
       ...state,
       lastTickMs: nowMs,
       stepElapsedSec: 0,
-      lastCommandedServo: step.targetServo,
+      lastCommandedServo: cmds.lastCommandedServo,
+      lastCommandedPowerW: cmds.lastCommandedPowerW,
     },
-    servoCommand: step.targetServo,
+    servoCommand: cmds.servoCommand,
+    ergCommand: cmds.ergCommand,
     marker: {
       label: 'calibration_step_repeat',
       details: {
@@ -401,7 +477,8 @@ export function repeatStep(
         stepIndex: state.stepIndex,
         stepId: step.id,
         phase: step.phase,
-        targetServo: step.targetServo,
+        targetServo: step.targetServo ?? null,
+        targetPowerW: step.targetPowerW ?? null,
       },
     },
   };
@@ -412,7 +489,7 @@ export function abortSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'running' && state.status !== 'paused') {
-    return { state, servoCommand: null, marker: null };
+    return { state, servoCommand: null, ergCommand: null, marker: null };
   }
   return {
     state: {
@@ -420,8 +497,10 @@ export function abortSession(
       status: 'aborted',
       lastTickMs: nowMs,
       lastCommandedServo: SERVO_LIMITS.PARKED_OFF,
+      lastCommandedPowerW: null,
     },
     servoCommand: SERVO_LIMITS.PARKED_OFF,
+    ergCommand: null,
     marker: {
       label: 'calibration_abort',
       details: {

@@ -1769,7 +1769,8 @@ fieldset.md-field-group:disabled {
   transition: background-color var(--md-sys-motion-duration-medium2) var(--md-sys-motion-easing-emphasized);
 }
 
-.md-cal-hero.phase-spinup {
+.md-cal-hero.phase-spinup,
+.md-cal-hero.phase-erg {
   background: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
 }
