@@ -360,6 +360,18 @@ describe('protocols.ts pure helpers', () => {
         targetMaxSpeedMph: 8,
       }),
     ).toBe('Servo 1100 · ≤8 mph');
+
+    expect(
+      formatStepSummary({
+        id: 'hold_speed',
+        phase: 'hold',
+        title: 'Hold 15 mph',
+        instruction: 'HOLD',
+        targetServo: 1150,
+        targetSpeedMph: 15,
+        durationSec: 60,
+      }),
+    ).toBe('Servo 1150 · 01:00 · 15 mph');
   });
 });
 

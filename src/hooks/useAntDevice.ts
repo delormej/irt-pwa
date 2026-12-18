@@ -448,7 +448,11 @@ export function useAntDevice() {
       if (recorderRef.current.isRecording) {
         void recorderRef.current.stop().catch(() => {});
       }
-      void stickRef.current?.close();
+      const stick = stickRef.current;
+      stickRef.current = null;
+      if (stick) {
+        void stick.close();
+      }
     };
   }, [clearSpinDownRefreshTimers]);
 
@@ -871,6 +875,35 @@ export function useAntDevice() {
     setRebootDetectedInSession(false);
     resetSpinDownState();
   }, [resetSpinDownState]);
+
+  // Guard against stale connected UI state after HMR / Fast Refresh closes the USB handle
+  useEffect(() => {
+    if (stickConnected && !stickRef.current?.isConnected) {
+      stickRef.current = null;
+      setStickConnected(false);
+      setScanning(false);
+      scanningRef.current = false;
+      setDiscovered([]);
+      activeDeviceRef.current = null;
+      setActiveDevice(null);
+      connectedAtMsRef.current = null;
+      lastRxMsRef.current = null;
+      channelClosedRef.current = false;
+      autoReadCalDoneRef.current = false;
+      deviceConnectionStateRef.current = 'disconnected';
+      setDeviceConnectionState('disconnected');
+      powerMeterDeviceRef.current = null;
+      setPowerMeterDevice(null);
+      pmConnectedAtMsRef.current = null;
+      pmLastRxMsRef.current = null;
+      pmChannelClosedRef.current = false;
+      pmConnectionStateRef.current = 'disconnected';
+      setPowerMeterConnectionState('disconnected');
+      setPowerMeterTelemetry(null);
+      clearRollerData();
+      setStatusMessage('USB stick disconnected.');
+    }
+  }, [stickConnected, clearRollerData]);
 
   const connectStick = useCallback(async () => {
     setError(null);

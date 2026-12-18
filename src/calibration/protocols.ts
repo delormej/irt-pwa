@@ -149,6 +149,10 @@ export function formatStepSummary(
     parts.push(PHASE_LABELS[step.phase]);
   }
 
+  if (step.targetSpeedMph !== undefined) {
+    parts.push(`${step.targetSpeedMph} mph`);
+  }
+
   if (step.targetCadenceRpm !== undefined) {
     parts.push(`${Math.round(step.targetCadenceRpm)} rpm`);
   }

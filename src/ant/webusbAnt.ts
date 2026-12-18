@@ -423,6 +423,10 @@ export class WebUsbAntStick {
 
   private async writeRaw(frame: Uint8Array): Promise<void> {
     if (!this.device || !this.device.opened) {
+      if (this.reading) {
+        this.reading = false;
+        this.onDisconnect?.('USB stick is no longer open');
+      }
       throw new Error('ANT+ USB stick is not connected');
     }
     await this.device.transferOut(this.epOut, frame as BufferSource);

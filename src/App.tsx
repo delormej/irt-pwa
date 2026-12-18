@@ -78,6 +78,7 @@ import {
   BluetoothIcon,
   BoltIcon,
   CheckIcon,
+  ChevronDownIcon,
   InfoIcon,
   InsightsIcon,
   MemoryIcon,
@@ -249,6 +250,18 @@ export function App() {
   const [manualId, setManualId] = useState('0');
   const [manualPmId, setManualPmId] = useState('0');
   const [showAllDevices, setShowAllDevices] = useState(false);
+
+  // Expandable Scan & Connect card: collapsed when connected, expanded when disconnected
+  const isAnyDeviceConnected =
+    ant.deviceConnectionState === 'connected' || ant.powerMeterConnectionState === 'connected';
+  const [scanCardExpanded, setScanCardExpanded] = useState<boolean>(!isAnyDeviceConnected);
+  const prevAnyConnectedRef = useRef<boolean>(isAnyDeviceConnected);
+  useEffect(() => {
+    if (prevAnyConnectedRef.current !== isAnyDeviceConnected) {
+      prevAnyConnectedRef.current = isAnyDeviceConnected;
+      setScanCardExpanded(!isAnyDeviceConnected);
+    }
+  }, [isAnyDeviceConnected]);
 
   // Servo & trainer mode controls
   const [trainerMode, setTrainerMode] = useState<TrainerMode | null>(null);
@@ -967,126 +980,69 @@ export function App() {
             <span>{ant.statusMessage}</span>
           </div>
 
-          {activeTab === 'calibration' ? (
-            <div className="md-stack">
-              <SpinDownCalibrationCard
-                connected={ant.activeDevice?.deviceType === DeviceType.FEC}
-                busy={ant.busy}
-                liveSpeedMps={ant.telemetry.speedMps}
-                fecSettings={ant.fecSettings}
-                stage={ant.spinDownStage}
-                activeMode={ant.spinDownMode}
-                progress={ant.spinDownProgress}
-                response={ant.spinDownResponse}
-                refreshingSettings={ant.spinDownRefreshingSettings}
-                onStartMagOff={ant.startMagOffSpinDown}
-                onStartMagOnKGap={ant.startMagOnKGapSpinDown}
-                onAbort={ant.abortSpinDown}
-                onClearResult={ant.clearSpinDownResult}
-              />
-              <CalibrationLabView
-                activeDevice={ant.activeDevice}
-                connectionState={ant.deviceConnectionState}
-                powerMeterDevice={ant.powerMeterDevice}
-                powerMeterConnectionState={ant.powerMeterConnectionState}
-                powerMeterTelemetry={ant.powerMeterTelemetry}
-                busy={ant.busy}
-                screenAwake={wakeLock.active}
-                recording={ant.recording}
-                extraInfo={ant.extraInfo}
-                telemetry={ant.telemetry}
-                fecPowerAdjust={ant.fecPowerAdjust}
-                onMoveServo={async (pos) => {
-                  setTrainerMode('resistance');
-                  setServoInput(pos);
-                  await ant.moveServo(pos);
-                }}
-                onSetTargetPower={async (watts) => {
-                  setTrainerMode('erg');
-                  setPowerInput(String(watts));
-                  await ant.setTargetPower(watts);
-                }}
-                onSetTrackResistance={async (gradePct) => {
-                  setTrainerMode('grade');
-                  setGradeInput(String(gradePct));
-                  await ant.setTrackResistance(gradePct);
-                }}
-                onSetBasicResistance={async (basicPct) => {
-                  setTrainerMode('resistance');
-                  setResInput(String(basicPct));
-                  await ant.setBasicResistance(basicPct);
-                }}
-                onWritePowerAdjust={ant.writeFecPowerAdjust}
-                onStartRecording={() => ant.startRecording(false)}
-                onStopRecording={ant.stopRecording}
-                onRecordMarker={ant.recordMarker}
-              />
-            </div>
-          ) : activeTab === 'ride' ? (
-            <RideView
-              activeDevice={ant.activeDevice}
-              connectionState={ant.deviceConnectionState}
-              powerMeterDevice={ant.powerMeterDevice}
-              powerMeterConnectionState={ant.powerMeterConnectionState}
-              powerMeterTelemetry={ant.powerMeterTelemetry}
-              busy={ant.busy}
-              screenAwake={wakeLock.active}
-              extraInfo={ant.extraInfo}
-              telemetry={ant.telemetry}
-              rideSamples={ant.rideSamples}
-              rideStats={ant.rideStats}
-              trainerMode={liveRollerMode}
-              ergWatts={Number(powerInput) || 0}
-              gradePct={Number(gradeInput) || 0}
-              basicPct={Number(resInput) || 0}
-              onErgWattsChange={(w) => setPowerInput(String(w))}
-              onGradePctChange={(g) => setGradeInput(String(g))}
-              onBasicPctChange={(p) => setResInput(String(p))}
-              onResetRide={ant.resetRide}
-              onSetTargetPower={async (w) => {
-                setTrainerMode('erg');
-                setPowerInput(String(w));
-                await ant.setTargetPower(w);
-              }}
-              onSetTrackResistance={async (g) => {
-                setTrainerMode('grade');
-                setGradeInput(String(g));
-                await ant.setTrackResistance(g);
-              }}
-              onSetBasicResistance={async (p) => {
-                setTrainerMode('resistance');
-                setResInput(String(p));
-                await ant.setBasicResistance(p);
-              }}
-              onMoveServo={async (pos) => {
-                setTrainerMode('resistance');
-                setServoInput(pos);
-                await ant.moveServo(pos);
-              }}
-            />
-          ) : activeTab === 'explorer' ? (
-            <ServoModelExplorerView
-              activeDevice={ant.activeDevice}
-              extraInfo={ant.extraInfo}
-              telemetry={ant.telemetry}
-              fecSettings={ant.fecSettings}
-              fecUserConfig={ant.fecUserConfig}
-              fecPowerAdjust={ant.fecPowerAdjust}
-              weightUnit={weightUnit}
-              onWeightUnitChange={handleWeightUnitChange}
-            />
-          ) : (
-            <div className="md-grid">
-              {/* 1. Scan & Connect */}
-              <section className="md-card">
-                <div className="md-card-header">
-                  <div className="md-card-title-group">
-                    <span className="md-card-icon">
-                      <SensorsIcon size={22} />
+          {/* Scan & Connect (expandable horizontal card at top of all screens) */}
+          <section className={`md-card md-scan-card ${scanCardExpanded ? 'expanded' : ''}`}>
+            <div className="md-scan-card-header">
+              <button
+                type="button"
+                className="md-scan-card-toggle"
+                aria-expanded={scanCardExpanded}
+                aria-controls="scan-connect-panel"
+                onClick={() => setScanCardExpanded((v) => !v)}
+              >
+                <span className="md-card-icon">
+                  <SensorsIcon size={22} />
+                </span>
+                <h2>Scan &amp; Connect</h2>
+                <span className="md-scan-summary-chips">
+                  {ant.activeDevice ? (
+                    <span
+                      className={`md-chip ${
+                        ant.deviceConnectionState === 'connected'
+                          ? 'ok'
+                          : ant.deviceConnectionState === 'searching'
+                            ? 'warn'
+                            : 'danger'
+                      }`}
+                    >
+                      Roller #{ant.activeDevice.deviceId}
+                      {ant.deviceConnectionState === 'searching'
+                        ? ' · Searching…'
+                        : ant.deviceConnectionState === 'lost'
+                          ? ' · No signal'
+                          : ''}
                     </span>
-                    <h2>Scan &amp; Connect</h2>
-                  </div>
-                  <div className="md-row">
+                  ) : null}
+                  {ant.powerMeterDevice ? (
+                    <span
+                      className={`md-chip ${
+                        ant.powerMeterConnectionState === 'connected'
+                          ? 'tertiary'
+                          : ant.powerMeterConnectionState === 'searching'
+                            ? 'warn'
+                            : 'danger'
+                      }`}
+                    >
+                      PM #{ant.powerMeterDevice.deviceId}
+                      {ant.powerMeterConnectionState === 'connected' &&
+                      ant.powerMeterTelemetry?.instantPowerW !== undefined
+                        ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                        : ant.powerMeterConnectionState === 'searching'
+                          ? ' · Searching…'
+                          : ant.powerMeterConnectionState === 'lost'
+                            ? ' · No signal'
+                            : ''}
+                    </span>
+                  ) : null}
+                  {!ant.activeDevice && !ant.powerMeterDevice && (
+                    <span className="md-chip">Not connected</span>
+                  )}
+                </span>
+              </button>
+
+              <div className="md-row">
+                {scanCardExpanded && (
+                  <>
                     <MdSwitch
                       checked={showAllDevices}
                       onChange={setShowAllDevices}
@@ -1110,15 +1066,32 @@ export function App() {
                         Stop Scan
                       </button>
                     )}
-                  </div>
-                </div>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="md-btn md-btn-text sm"
+                  aria-expanded={scanCardExpanded}
+                  aria-controls="scan-connect-panel"
+                  aria-label={scanCardExpanded ? 'Collapse Scan & Connect' : 'Expand Scan & Connect'}
+                  onClick={() => setScanCardExpanded((v) => !v)}
+                >
+                  <span>{scanCardExpanded ? 'Hide' : 'Manage'}</span>
+                  <span className={`md-scan-chevron ${scanCardExpanded ? 'expanded' : ''}`}>
+                    <ChevronDownIcon size={18} />
+                  </span>
+                </button>
+              </div>
+            </div>
 
+            {scanCardExpanded && (
+              <div id="scan-connect-panel" className="md-scan-card-body">
                 <div className="md-list">
                   {listedDevices.length === 0 ? (
                     <div className="md-muted">
                       {ant.scanning
                         ? 'Listening for ANT+ broadcasts…'
-                        : 'Select Scan to discover nearby rollers, or connect manually below.'}
+                        : 'Select Scan to discover nearby rollers, or connect manually.'}
                     </div>
                   ) : (
                     listedDevices.map((d) => {
@@ -1287,72 +1260,186 @@ export function App() {
                   )}
                 </div>
 
-                <div className="md-field-group">
-                  <span className="md-field-label">Direct Connect FE-C Roller (0x11)</span>
-                  <div className="md-field-row">
-                    <input
-                      type="number"
-                      className="md-input"
-                      value={manualId}
-                      onChange={(e) => setManualId(e.target.value)}
-                      placeholder="ID (0=any)"
-                      style={{ width: 120 }}
-                    />
-                    <button
-                      type="button"
-                      className="md-btn md-btn-tonal sm"
-                      onClick={() => void ant.connectDevice(Number(manualId) || 0)}
-                      disabled={!ant.stickConnected || ant.busy || Boolean(ant.activeDevice)}
-                      title={
-                        ant.activeDevice
-                          ? 'Disconnect the current roller before connecting another'
-                          : 'Connect to an ANT+ FE-C roller'
-                      }
-                    >
-                      Connect Roller
-                    </button>
-                  </div>
-                </div>
-
-                <div className="md-field-group">
-                  <span className="md-field-label">External Power Meter (ANT+ Channel 1)</span>
-                  <div className="md-field-row">
-                    <input
-                      type="number"
-                      className="md-input"
-                      value={manualPmId}
-                      onChange={(e) => setManualPmId(e.target.value)}
-                      placeholder="PM ID (0=any)"
-                      style={{ width: 120 }}
-                    />
-                    <button
-                      type="button"
-                      className="md-btn md-btn-tonal sm"
-                      onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
-                      disabled={!ant.stickConnected || ant.busy || Boolean(ant.powerMeterDevice)}
-                      title={
-                        ant.powerMeterDevice
-                          ? 'Unpair the current power meter before pairing another'
-                          : 'Open ANT+ Channel 1 for an external Bike Power meter'
-                      }
-                    >
-                      Pair PM
-                    </button>
-                    {ant.powerMeterDevice && (
+                <div className="md-scan-manual-col">
+                  <div className="md-field-group">
+                    <span className="md-field-label">Direct Connect FE-C Roller (0x11)</span>
+                    <div className="md-field-row">
+                      <input
+                        type="number"
+                        className="md-input"
+                        value={manualId}
+                        onChange={(e) => setManualId(e.target.value)}
+                        placeholder="ID (0=any)"
+                        style={{ width: 120 }}
+                      />
                       <button
                         type="button"
-                        className="md-btn md-btn-outlined sm"
-                        onClick={() => void ant.disconnectPowerMeter()}
-                        disabled={ant.busy}
+                        className="md-btn md-btn-tonal sm"
+                        onClick={() => void ant.connectDevice(Number(manualId) || 0)}
+                        disabled={!ant.stickConnected || ant.busy || Boolean(ant.activeDevice)}
+                        title={
+                          ant.activeDevice
+                            ? 'Disconnect the current roller before connecting another'
+                            : 'Connect to an ANT+ FE-C roller'
+                        }
                       >
-                        Unpair PM
+                        Connect Roller
                       </button>
-                    )}
+                    </div>
+                  </div>
+
+                  <div className="md-field-group">
+                    <span className="md-field-label">External Power Meter (ANT+ Channel 1)</span>
+                    <div className="md-field-row">
+                      <input
+                        type="number"
+                        className="md-input"
+                        value={manualPmId}
+                        onChange={(e) => setManualPmId(e.target.value)}
+                        placeholder="PM ID (0=any)"
+                        style={{ width: 120 }}
+                      />
+                      <button
+                        type="button"
+                        className="md-btn md-btn-tonal sm"
+                        onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
+                        disabled={!ant.stickConnected || ant.busy || Boolean(ant.powerMeterDevice)}
+                        title={
+                          ant.powerMeterDevice
+                            ? 'Unpair the current power meter before pairing another'
+                            : 'Open ANT+ Channel 1 for an external Bike Power meter'
+                        }
+                      >
+                        Pair PM
+                      </button>
+                      {ant.powerMeterDevice && (
+                        <button
+                          type="button"
+                          className="md-btn md-btn-outlined sm"
+                          onClick={() => void ant.disconnectPowerMeter()}
+                          disabled={ant.busy}
+                        >
+                          Unpair PM
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </section>
+              </div>
+            )}
+          </section>
 
-              {/* 2. Servo & Resistance Mode */}
+          {activeTab === 'calibration' ? (
+            <div className="md-stack">
+              <SpinDownCalibrationCard
+                connected={ant.activeDevice?.deviceType === DeviceType.FEC}
+                busy={ant.busy}
+                liveSpeedMps={ant.telemetry.speedMps}
+                fecSettings={ant.fecSettings}
+                stage={ant.spinDownStage}
+                activeMode={ant.spinDownMode}
+                progress={ant.spinDownProgress}
+                response={ant.spinDownResponse}
+                refreshingSettings={ant.spinDownRefreshingSettings}
+                onStartMagOff={ant.startMagOffSpinDown}
+                onStartMagOnKGap={ant.startMagOnKGapSpinDown}
+                onAbort={ant.abortSpinDown}
+                onClearResult={ant.clearSpinDownResult}
+              />
+              <CalibrationLabView
+                activeDevice={ant.activeDevice}
+                connectionState={ant.deviceConnectionState}
+                powerMeterDevice={ant.powerMeterDevice}
+                powerMeterConnectionState={ant.powerMeterConnectionState}
+                powerMeterTelemetry={ant.powerMeterTelemetry}
+                busy={ant.busy}
+                screenAwake={wakeLock.active}
+                recording={ant.recording}
+                extraInfo={ant.extraInfo}
+                telemetry={ant.telemetry}
+                fecPowerAdjust={ant.fecPowerAdjust}
+                onMoveServo={async (pos) => {
+                  setTrainerMode('resistance');
+                  setServoInput(pos);
+                  await ant.moveServo(pos);
+                }}
+                onSetTargetPower={async (watts) => {
+                  setTrainerMode('erg');
+                  setPowerInput(String(watts));
+                  await ant.setTargetPower(watts);
+                }}
+                onSetTrackResistance={async (gradePct) => {
+                  setTrainerMode('grade');
+                  setGradeInput(String(gradePct));
+                  await ant.setTrackResistance(gradePct);
+                }}
+                onSetBasicResistance={async (basicPct) => {
+                  setTrainerMode('resistance');
+                  setResInput(String(basicPct));
+                  await ant.setBasicResistance(basicPct);
+                }}
+                onWritePowerAdjust={ant.writeFecPowerAdjust}
+                onStartRecording={() => ant.startRecording(false)}
+                onStopRecording={ant.stopRecording}
+                onRecordMarker={ant.recordMarker}
+              />
+            </div>
+          ) : activeTab === 'ride' ? (
+            <RideView
+              activeDevice={ant.activeDevice}
+              connectionState={ant.deviceConnectionState}
+              powerMeterDevice={ant.powerMeterDevice}
+              powerMeterConnectionState={ant.powerMeterConnectionState}
+              powerMeterTelemetry={ant.powerMeterTelemetry}
+              busy={ant.busy}
+              screenAwake={wakeLock.active}
+              extraInfo={ant.extraInfo}
+              telemetry={ant.telemetry}
+              rideSamples={ant.rideSamples}
+              rideStats={ant.rideStats}
+              trainerMode={liveRollerMode}
+              ergWatts={Number(powerInput) || 0}
+              gradePct={Number(gradeInput) || 0}
+              basicPct={Number(resInput) || 0}
+              onErgWattsChange={(w) => setPowerInput(String(w))}
+              onGradePctChange={(g) => setGradeInput(String(g))}
+              onBasicPctChange={(p) => setResInput(String(p))}
+              onResetRide={ant.resetRide}
+              onSetTargetPower={async (w) => {
+                setTrainerMode('erg');
+                setPowerInput(String(w));
+                await ant.setTargetPower(w);
+              }}
+              onSetTrackResistance={async (g) => {
+                setTrainerMode('grade');
+                setGradeInput(String(g));
+                await ant.setTrackResistance(g);
+              }}
+              onSetBasicResistance={async (p) => {
+                setTrainerMode('resistance');
+                setResInput(String(p));
+                await ant.setBasicResistance(p);
+              }}
+              onMoveServo={async (pos) => {
+                setTrainerMode('resistance');
+                setServoInput(pos);
+                await ant.moveServo(pos);
+              }}
+            />
+          ) : activeTab === 'explorer' ? (
+            <ServoModelExplorerView
+              activeDevice={ant.activeDevice}
+              extraInfo={ant.extraInfo}
+              telemetry={ant.telemetry}
+              fecSettings={ant.fecSettings}
+              fecUserConfig={ant.fecUserConfig}
+              fecPowerAdjust={ant.fecPowerAdjust}
+              weightUnit={weightUnit}
+              onWeightUnitChange={handleWeightUnitChange}
+            />
+          ) : (
+            <div className="md-grid">
+              {/* 1. Servo & Resistance Mode */}
               <section className="md-card">
                 <div className="md-card-header">
                   <div className="md-card-title-group">
@@ -1642,6 +1729,12 @@ export function App() {
                   )}
                 </div>
               </section>
+
+              {/* 2. Boot & System Diagnostics (Page 0xF4) */}
+              <BootDiagnosticsCard
+                bootDiagnostics={ant.bootDiagnostics}
+                rebootDetectedInSession={ant.rebootDetectedInSession}
+              />
 
               {/* 3. Firmware & Calibration */}
               <section className="md-card md-span-2">
@@ -2045,15 +2138,21 @@ export function App() {
 
                     <fieldset
                       className="md-field-group"
+                      style={{ gridColumn: '1 / -1' }}
                       disabled={!ant.activeDevice || ant.busy}
                     >
-                      <label className="md-field-label">
-                        Magnet Gap Offset (Page 0xF0 / 0x67 · {fecGapStrengthPct}% strength)
-                      </label>
-                      <div className="md-field-row">
+                      <div className="md-row" style={{ justifyContent: 'space-between' }}>
+                        <label className="md-field-label">
+                          Magnet Gap Offset (Page 0xF0 / 0x67 · {fecGapStrengthPct}% strength)
+                        </label>
+                        <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                          0 = 100.0% nominal, ±10 = ±1.0% (persists to flash; write-only on v2.0.x)
+                        </span>
+                      </div>
+                      <div className="md-field-row" style={{ alignItems: 'center' }}>
                         <input
                           type="number"
-                          className={`md-input md-input-flex ${fecGapErr ? 'invalid' : ''}`}
+                          className={`md-input ${fecGapErr ? 'invalid' : ''}`}
                           aria-invalid={fecGapErr ? true : undefined}
                           min={-200}
                           max={200}
@@ -2061,6 +2160,18 @@ export function App() {
                           placeholder="0 (0.1% steps)"
                           value={gapOffset}
                           onChange={(e) => setGapOffset(e.target.value)}
+                          style={{ width: 120 }}
+                        />
+                        <input
+                          type="range"
+                          className="md-slider"
+                          min={-200}
+                          max={200}
+                          step={1}
+                          value={clampSliderValue(gapOffset, -200, 200, 0)}
+                          onChange={(e) => setGapOffset(String(Math.round(Number(e.target.value))))}
+                          aria-label="Magnet gap offset slider (0.1% steps)"
+                          style={{ flex: '1 1 200px', minWidth: 160 }}
                         />
                         <button
                           type="button"
@@ -2071,20 +2182,6 @@ export function App() {
                           Write Gap Offset
                         </button>
                       </div>
-                      <input
-                        type="range"
-                        className="md-slider"
-                        min={-200}
-                        max={200}
-                        step={1}
-                        value={clampSliderValue(gapOffset, -200, 200, 0)}
-                        onChange={(e) => setGapOffset(String(Math.round(Number(e.target.value))))}
-                        aria-label="Magnet gap offset slider (0.1% steps)"
-                      />
-                      <span className="md-muted" style={{ fontSize: '0.78rem' }}>
-                        0 = 100.0% nominal strength, ±10 = ±1.0% (persists to flash immediately;
-                        write-only on v2.0.x).
-                      </span>
                       {fecGapErr && <span className="md-field-error">{fecGapErr}</span>}
                     </fieldset>
 
@@ -2319,13 +2416,7 @@ export function App() {
                 onClose={() => setShowSettingsRef(false)}
               />
 
-              {/* 4. Boot & System Diagnostics (Page 0xF4) */}
-              <BootDiagnosticsCard
-                bootDiagnostics={ant.bootDiagnostics}
-                rebootDetectedInSession={ant.rebootDetectedInSession}
-              />
-
-              {/* 5. Firmware Update (BLE DFU — Bootloader v1.3+) */}
+              {/* 4. Firmware Update (BLE DFU — Bootloader v1.3+) */}
               <section className="md-card md-span-2">
                 <div className="md-card-header">
                   <div className="md-card-title-group">

@@ -41,7 +41,7 @@ export function BootDiagnosticsCard({
   );
 
   return (
-    <section className="md-card md-span-2">
+    <section className="md-card">
       <div className="md-card-header">
         <div className="md-card-title-group">
           <span className="md-card-icon">

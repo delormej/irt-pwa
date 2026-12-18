@@ -670,6 +670,102 @@ a:hover {
   gap: 16px;
 }
 
+/* Expandable horizontal Scan & Connect card (top of all screens) */
+.md-scan-card {
+  gap: 0;
+  padding: 12px 16px;
+}
+
+@media (min-width: 600px) {
+  .md-scan-card {
+    padding: 12px 20px;
+  }
+}
+
+.md-scan-card.expanded {
+  gap: 14px;
+  padding-bottom: 16px;
+}
+
+.md-scan-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.md-scan-card-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  background: transparent;
+  border: 0;
+  padding: 2px 4px 2px 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+  text-align: left;
+  border-radius: var(--md-sys-shape-corner-small);
+}
+
+.md-scan-card-toggle:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.md-scan-summary-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.md-scan-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--md-sys-color-on-surface-variant);
+  transition: transform 180ms ease;
+}
+
+.md-scan-chevron.expanded {
+  transform: rotate(180deg);
+}
+
+.md-scan-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+@media (min-width: 960px) {
+  .md-scan-card-body {
+    grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.9fr);
+    align-items: start;
+    gap: 20px;
+  }
+}
+
+.md-scan-manual-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 600px) and (max-width: 959px) {
+  .md-scan-manual-col {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px 16px;
+  }
+}
+
 /* ==========================================================================
    M3 Buttons (Filled, Tonal, Outlined, Text, Error Tonal, Icon)
    ========================================================================== */
