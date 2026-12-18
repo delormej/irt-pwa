@@ -6,9 +6,26 @@ import {
   CalibrationStep,
   MPS_TO_MPH,
 } from './protocols';
+import { slugifyProtocolId } from './workoutSchema';
 
 /** ANT+ Page 0xF3 sentinel that disables the roller's internal Bike Power RX channel. */
 export const ROLLER_PM_DISABLED_ID = 0xffff;
+
+/** Minimum rounded watt change before issuing an intermediate ERG ramp command. */
+export const ERG_RAMP_MIN_DELTA_W = 2;
+/** Minimum interval (seconds) between intermediate ERG ramp commands. */
+export const ERG_RAMP_MIN_INTERVAL_SEC = 3;
+/** Seconds before step end to announce the upcoming step instruction. */
+export const UPCOMING_CUE_LEAD_SEC = 5;
+/** Minimum timed step duration (seconds) eligible for the 5 s upcoming heads-up cue. */
+export const UPCOMING_CUE_MIN_STEP_SEC = 15;
+
+export type TrainerCommandMode = 'servo' | 'erg' | 'grade' | 'basic';
+
+export interface LastTrainerCommand {
+  mode: TrainerCommandMode;
+  value: number;
+}
 
 export interface PowerAdjustWriteParams extends FecPowerAdjustSettings {
   persist: boolean;
@@ -61,6 +78,7 @@ export interface CalibrationSampleRow {
   pmWatts: number | null;
   pmCadence: number | null;
   pcbTempC: number | null;
+  targetPowerW?: number | null;
 }
 
 export interface CalibrationSessionState {
@@ -75,8 +93,12 @@ export interface CalibrationSessionState {
   stepElapsedSec: number;
   completedSteps: number;
   skippedSteps: number;
+  lastCommand: LastTrainerCommand | null;
   lastCommandedServo: number | null;
   lastCommandedPowerW: number | null;
+  lastErgRampCommandStepSec: number | null;
+  nextCueIndex: number;
+  upcomingCountdownFired: boolean;
   samples: CalibrationSampleRow[];
 }
 
@@ -89,7 +111,11 @@ export interface SessionTransitionResult {
   state: CalibrationSessionState;
   servoCommand: number | null;
   ergCommand: number | null;
+  gradeCommand: number | null;
+  basicCommand: number | null;
   marker: CalibrationMarker | null;
+  cueText: string | null;
+  upcomingCueText: string | null;
 }
 
 export const CALIBRATION_CSV_COLUMNS = [
@@ -108,6 +134,7 @@ export const CALIBRATION_CSV_COLUMNS = [
   'pm_watts',
   'pm_cadence',
   'pcb_temp_c',
+  'target_power_w',
 ] as const;
 
 export const CALIBRATION_CSV_HEADER = CALIBRATION_CSV_COLUMNS.join(',');
@@ -119,10 +146,34 @@ export function getCurrentStep(state: CalibrationSessionState): CalibrationStep 
   return state.protocol.steps[state.stepIndex];
 }
 
+export function getNextStep(state: CalibrationSessionState): CalibrationStep | null {
+  if (state.status === 'completed' || state.stepIndex < 0) {
+    return null;
+  }
+  return state.protocol.steps[state.stepIndex + 1] ?? null;
+}
+
 export function getStepRemainingSec(state: CalibrationSessionState): number | null {
   const step = getCurrentStep(state);
   if (!step || step.durationSec === undefined) return null;
   return Math.max(0, step.durationSec - state.stepElapsedSec);
+}
+
+export function getEffectiveTargetPowerW(
+  step: CalibrationStep,
+  stepElapsedSec: number,
+): number | null {
+  if (step.targetPowerW === undefined) return null;
+  if (
+    step.targetPowerEndW === undefined ||
+    step.targetPowerEndW === step.targetPowerW ||
+    step.durationSec === undefined ||
+    step.durationSec <= 0
+  ) {
+    return Math.round(step.targetPowerW);
+  }
+  const progress = Math.min(1, Math.max(0, stepElapsedSec / step.durationSec));
+  return Math.round(step.targetPowerW + (step.targetPowerEndW - step.targetPowerW) * progress);
 }
 
 export function createIdleSession(protocol: CalibrationProtocol): CalibrationSessionState {
@@ -136,32 +187,80 @@ export function createIdleSession(protocol: CalibrationProtocol): CalibrationSes
     stepElapsedSec: 0,
     completedSteps: 0,
     skippedSteps: 0,
+    lastCommand: null,
     lastCommandedServo: null,
     lastCommandedPowerW: null,
+    lastErgRampCommandStepSec: null,
+    nextCueIndex: 0,
+    upcomingCountdownFired: false,
     samples: [],
   };
 }
 
-function buildStepCommands(step: CalibrationStep): {
+function noopTransition(state: CalibrationSessionState): SessionTransitionResult {
+  return {
+    state,
+    servoCommand: null,
+    ergCommand: null,
+    gradeCommand: null,
+    basicCommand: null,
+    marker: null,
+    cueText: null,
+    upcomingCueText: null,
+  };
+}
+
+function resolveStepCommand(step: CalibrationStep): LastTrainerCommand {
+  if (step.targetPowerW !== undefined) {
+    return { mode: 'erg', value: Math.round(step.targetPowerW) };
+  }
+  if (step.targetGradePct !== undefined) {
+    return { mode: 'grade', value: step.targetGradePct };
+  }
+  if (step.targetBasicPct !== undefined) {
+    return { mode: 'basic', value: step.targetBasicPct };
+  }
+  return { mode: 'servo', value: step.targetServo ?? SERVO_LIMITS.PARKED_OFF };
+}
+
+function commandOutputs(cmd: LastTrainerCommand | null): {
   servoCommand: number | null;
   ergCommand: number | null;
+  gradeCommand: number | null;
+  basicCommand: number | null;
+} {
+  return {
+    servoCommand: cmd?.mode === 'servo' ? cmd.value : null,
+    ergCommand: cmd?.mode === 'erg' ? cmd.value : null,
+    gradeCommand: cmd?.mode === 'grade' ? cmd.value : null,
+    basicCommand: cmd?.mode === 'basic' ? cmd.value : null,
+  };
+}
+
+function legacyCommandFields(cmd: LastTrainerCommand | null): {
   lastCommandedServo: number | null;
   lastCommandedPowerW: number | null;
 } {
-  if (step.targetPowerW !== undefined) {
-    return {
-      servoCommand: null,
-      ergCommand: step.targetPowerW,
-      lastCommandedServo: null,
-      lastCommandedPowerW: step.targetPowerW,
-    };
-  }
-  const targetServo = step.targetServo ?? SERVO_LIMITS.PARKED_OFF;
   return {
-    servoCommand: targetServo,
-    ergCommand: null,
-    lastCommandedServo: targetServo,
-    lastCommandedPowerW: null,
+    lastCommandedServo: cmd?.mode === 'servo' ? cmd.value : null,
+    lastCommandedPowerW: cmd?.mode === 'erg' ? cmd.value : null,
+  };
+}
+
+function stepMarkerDetails(
+  protocolId: CalibrationProtocolId,
+  stepIndex: number,
+  step: CalibrationStep,
+): Record<string, unknown> {
+  return {
+    protocolId,
+    stepIndex,
+    stepId: step.id,
+    phase: step.phase,
+    targetServo: step.targetServo ?? null,
+    targetPowerW: step.targetPowerW ?? null,
+    targetGradePct: step.targetGradePct ?? null,
+    targetBasicPct: step.targetBasicPct ?? null,
   };
 }
 
@@ -170,24 +269,28 @@ export function startSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (protocol.steps.length === 0) {
+    const parkedCmd: LastTrainerCommand = { mode: 'servo', value: SERVO_LIMITS.PARKED_OFF };
     return {
       state: {
         ...createIdleSession(protocol),
         status: 'completed',
         startedAtMs: nowMs,
         lastTickMs: nowMs,
+        lastCommand: parkedCmd,
+        ...legacyCommandFields(parkedCmd),
       },
-      servoCommand: SERVO_LIMITS.PARKED_OFF,
-      ergCommand: null,
+      ...commandOutputs(parkedCmd),
       marker: {
         label: 'calibration_complete',
         details: { protocolId: protocol.id, samples: 0 },
       },
+      cueText: null,
+      upcomingCueText: null,
     };
   }
 
   const firstStep = protocol.steps[0];
-  const cmds = buildStepCommands(firstStep);
+  const cmd = resolveStepCommand(firstStep);
   return {
     state: {
       status: 'running',
@@ -199,23 +302,20 @@ export function startSession(
       stepElapsedSec: 0,
       completedSteps: 0,
       skippedSteps: 0,
-      lastCommandedServo: cmds.lastCommandedServo,
-      lastCommandedPowerW: cmds.lastCommandedPowerW,
+      lastCommand: cmd,
+      ...legacyCommandFields(cmd),
+      lastErgRampCommandStepSec: cmd.mode === 'erg' ? 0 : null,
+      nextCueIndex: 0,
+      upcomingCountdownFired: false,
       samples: [],
     },
-    servoCommand: cmds.servoCommand,
-    ergCommand: cmds.ergCommand,
+    ...commandOutputs(cmd),
     marker: {
       label: 'calibration_start',
-      details: {
-        protocolId: protocol.id,
-        stepIndex: 0,
-        stepId: firstStep.id,
-        phase: firstStep.phase,
-        targetServo: firstStep.targetServo ?? null,
-        targetPowerW: firstStep.targetPowerW ?? null,
-      },
+      details: stepMarkerDetails(protocol.id, 0, firstStep),
     },
+    cueText: null,
+    upcomingCueText: null,
   };
 }
 
@@ -225,11 +325,14 @@ function shouldAutoAdvance(
   speedMph: number | null,
 ): boolean {
   if (step.phase === 'spinup') {
-    return (
+    if (
       step.targetMinSpeedMph !== undefined &&
       speedMph !== null &&
       speedMph >= step.targetMinSpeedMph
-    );
+    ) {
+      return true;
+    }
+    return step.durationSec !== undefined && stepElapsedSec >= step.durationSec;
   }
   if (step.phase === 'coastdown') {
     if (step.durationSec !== undefined && stepElapsedSec >= step.durationSec) {
@@ -244,7 +347,7 @@ function shouldAutoAdvance(
     }
     return false;
   }
-  // hold | sprint | rest | cooldown
+  // hold | sprint | erg | rest | cooldown
   return step.durationSec !== undefined && stepElapsedSec >= step.durationSec;
 }
 
@@ -258,6 +361,7 @@ function advanceToNextStep(
   const skippedSteps = skipped ? state.skippedSteps + 1 : state.skippedSteps;
 
   if (nextIndex >= state.protocol.steps.length) {
+    const parkedCmd: LastTrainerCommand = { mode: 'servo', value: SERVO_LIMITS.PARKED_OFF };
     return {
       state: {
         ...state,
@@ -266,11 +370,13 @@ function advanceToNextStep(
         stepElapsedSec: 0,
         completedSteps,
         skippedSteps,
-        lastCommandedServo: SERVO_LIMITS.PARKED_OFF,
-        lastCommandedPowerW: null,
+        lastCommand: parkedCmd,
+        ...legacyCommandFields(parkedCmd),
+        lastErgRampCommandStepSec: null,
+        nextCueIndex: 0,
+        upcomingCountdownFired: false,
       },
-      servoCommand: SERVO_LIMITS.PARKED_OFF,
-      ergCommand: null,
+      ...commandOutputs(parkedCmd),
       marker: {
         label: 'calibration_complete',
         details: {
@@ -280,19 +386,15 @@ function advanceToNextStep(
           samples: state.samples.length,
         },
       },
+      cueText: null,
+      upcomingCueText: null,
     };
   }
 
   const nextStepDef = state.protocol.steps[nextIndex];
-  const cmds = buildStepCommands(nextStepDef);
-  const servoCommand =
-    cmds.servoCommand !== null && cmds.servoCommand !== state.lastCommandedServo
-      ? cmds.servoCommand
-      : null;
-  const ergCommand =
-    cmds.ergCommand !== null && cmds.ergCommand !== state.lastCommandedPowerW
-      ? cmds.ergCommand
-      : null;
+  const nextCmd = resolveStepCommand(nextStepDef);
+  const prevCmd = state.lastCommand;
+  const shouldEmit = !prevCmd || prevCmd.mode !== nextCmd.mode || prevCmd.value !== nextCmd.value;
 
   return {
     state: {
@@ -302,22 +404,19 @@ function advanceToNextStep(
       stepElapsedSec: 0,
       completedSteps,
       skippedSteps,
-      lastCommandedServo: cmds.lastCommandedServo,
-      lastCommandedPowerW: cmds.lastCommandedPowerW,
+      lastCommand: nextCmd,
+      ...legacyCommandFields(nextCmd),
+      lastErgRampCommandStepSec: nextCmd.mode === 'erg' ? 0 : null,
+      nextCueIndex: 0,
+      upcomingCountdownFired: false,
     },
-    servoCommand,
-    ergCommand,
+    ...commandOutputs(shouldEmit ? nextCmd : null),
     marker: {
       label: skipped ? 'calibration_step_skipped' : 'calibration_step',
-      details: {
-        protocolId: state.protocol.id,
-        stepIndex: nextIndex,
-        stepId: nextStepDef.id,
-        phase: nextStepDef.phase,
-        targetServo: nextStepDef.targetServo ?? null,
-        targetPowerW: nextStepDef.targetPowerW ?? null,
-      },
+      details: stepMarkerDetails(state.protocol.id, nextIndex, nextStepDef),
     },
+    cueText: null,
+    upcomingCueText: null,
   };
 }
 
@@ -328,16 +427,27 @@ export function tickSession(
   options?: { recordSample?: boolean },
 ): SessionTransitionResult {
   if (state.status !== 'running') {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
 
   const step = getCurrentStep(state);
   if (!step) {
+    const parkedCmd: LastTrainerCommand = { mode: 'servo', value: SERVO_LIMITS.PARKED_OFF };
     return {
-      state: { ...state, status: 'completed', lastTickMs: nowMs },
-      servoCommand: null,
-      ergCommand: null,
+      state: {
+        ...state,
+        status: 'completed',
+        lastTickMs: nowMs,
+        lastCommand: parkedCmd,
+        ...legacyCommandFields(parkedCmd),
+        lastErgRampCommandStepSec: null,
+        nextCueIndex: 0,
+        upcomingCountdownFired: false,
+      },
+      ...commandOutputs(parkedCmd),
       marker: null,
+      cueText: null,
+      upcomingCueText: null,
     };
   }
 
@@ -346,6 +456,7 @@ export function tickSession(
   const stepElapsedSec = state.stepElapsedSec + dtSec;
   const speedMph =
     telemetry.rollerSpeedMps !== null ? telemetry.rollerSpeedMps * MPS_TO_MPH : null;
+  const effectiveTargetPowerW = getEffectiveTargetPowerW(step, stepElapsedSec);
 
   const recordSample = options?.recordSample ?? true;
   let samples = state.samples;
@@ -366,6 +477,7 @@ export function tickSession(
       pmWatts: telemetry.pmWatts,
       pmCadence: telemetry.pmCadence,
       pcbTempC: telemetry.pcbTempC,
+      targetPowerW: effectiveTargetPowerW,
     };
     samples = [...state.samples, row];
   }
@@ -382,11 +494,90 @@ export function tickSession(
     return advanceToNextStep(updatedState, nowMs, false);
   }
 
+  // Linear ERG ramp interpolation & ANT+ command throttling
+  let ergCommand: number | null = null;
+  let lastCommand = updatedState.lastCommand;
+  let lastCommandedServo = updatedState.lastCommandedServo;
+  let lastCommandedPowerW = updatedState.lastCommandedPowerW;
+  let lastErgRampCommandStepSec = updatedState.lastErgRampCommandStepSec;
+
+  if (
+    step.targetPowerW !== undefined &&
+    step.targetPowerEndW !== undefined &&
+    step.targetPowerEndW !== step.targetPowerW &&
+    step.durationSec !== undefined &&
+    step.durationSec > 0 &&
+    effectiveTargetPowerW !== null
+  ) {
+    const effW = effectiveTargetPowerW;
+    const lastW = lastCommand?.mode === 'erg' ? lastCommand.value : null;
+    const sinceSec =
+      lastErgRampCommandStepSec !== null ? stepElapsedSec - lastErgRampCommandStepSec : Infinity;
+    const shouldEmitRamp =
+      lastW === null ||
+      (Math.abs(effW - lastW) >= ERG_RAMP_MIN_DELTA_W &&
+        sinceSec >= ERG_RAMP_MIN_INTERVAL_SEC) ||
+      (stepElapsedSec >= step.durationSec - 0.5 && effW !== lastW);
+
+    if (shouldEmitRamp) {
+      ergCommand = effW;
+      lastCommand = { mode: 'erg', value: effW };
+      lastCommandedServo = null;
+      lastCommandedPowerW = effW;
+      lastErgRampCommandStepSec = stepElapsedSec;
+    }
+  }
+
+  // Timed step cues (join all cues crossed on this tick so none are dropped)
+  let nextCueIndex = updatedState.nextCueIndex;
+  let cueText: string | null = null;
+  if (step.cues && step.cues.length > 0) {
+    const crossedCues: string[] = [];
+    while (nextCueIndex < step.cues.length && step.cues[nextCueIndex].offsetSec <= stepElapsedSec) {
+      crossedCues.push(step.cues[nextCueIndex].text);
+      nextCueIndex++;
+    }
+    if (crossedCues.length > 0) {
+      cueText = crossedCues.join(' · ');
+    }
+  }
+
+  // Upcoming step heads-up voice cue (within 5 s of step end on >=15 s steps)
+  let upcomingCountdownFired = updatedState.upcomingCountdownFired;
+  let upcomingCueText: string | null = null;
+  if (
+    !upcomingCountdownFired &&
+    step.durationSec !== undefined &&
+    step.durationSec >= UPCOMING_CUE_MIN_STEP_SEC
+  ) {
+    const remaining = step.durationSec - stepElapsedSec;
+    if (remaining > 0 && remaining <= UPCOMING_CUE_LEAD_SEC) {
+      const upcoming = getNextStep(updatedState);
+      if (upcoming) {
+        upcomingCountdownFired = true;
+        const secLeft = Math.max(1, Math.round(remaining));
+        upcomingCueText = `Next in ${secLeft} seconds: ${upcoming.instruction}`;
+      }
+    }
+  }
+
   return {
-    state: updatedState,
+    state: {
+      ...updatedState,
+      lastCommand,
+      lastCommandedServo,
+      lastCommandedPowerW,
+      lastErgRampCommandStepSec,
+      nextCueIndex,
+      upcomingCountdownFired,
+    },
     servoCommand: null,
-    ergCommand: null,
+    ergCommand,
+    gradeCommand: null,
+    basicCommand: null,
     marker: null,
+    cueText,
+    upcomingCueText,
   };
 }
 
@@ -395,7 +586,7 @@ export function pauseSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'running') {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
   const dtSec = state.lastTickMs !== null ? Math.max(0, (nowMs - state.lastTickMs) / 1000) : 0;
   return {
@@ -408,10 +599,14 @@ export function pauseSession(
     },
     servoCommand: null,
     ergCommand: null,
+    gradeCommand: null,
+    basicCommand: null,
     marker: {
       label: 'calibration_pause',
       details: { protocolId: state.protocol.id, stepIndex: state.stepIndex },
     },
+    cueText: null,
+    upcomingCueText: null,
   };
 }
 
@@ -420,7 +615,7 @@ export function resumeSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'paused') {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
   return {
     state: {
@@ -430,10 +625,14 @@ export function resumeSession(
     },
     servoCommand: null,
     ergCommand: null,
+    gradeCommand: null,
+    basicCommand: null,
     marker: {
       label: 'calibration_resume',
       details: { protocolId: state.protocol.id, stepIndex: state.stepIndex },
     },
+    cueText: null,
+    upcomingCueText: null,
   };
 }
 
@@ -443,7 +642,7 @@ export function nextStep(
   skipped = false,
 ): SessionTransitionResult {
   if (state.status !== 'running' && state.status !== 'paused') {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
   return advanceToNextStep(state, nowMs, skipped);
 }
@@ -453,34 +652,31 @@ export function repeatStep(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'running' && state.status !== 'paused') {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
   const step = getCurrentStep(state);
   if (!step) {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
-  const cmds = buildStepCommands(step);
+  const cmd = resolveStepCommand(step);
   return {
     state: {
       ...state,
       lastTickMs: nowMs,
       stepElapsedSec: 0,
-      lastCommandedServo: cmds.lastCommandedServo,
-      lastCommandedPowerW: cmds.lastCommandedPowerW,
+      lastCommand: cmd,
+      ...legacyCommandFields(cmd),
+      lastErgRampCommandStepSec: cmd.mode === 'erg' ? 0 : null,
+      nextCueIndex: 0,
+      upcomingCountdownFired: false,
     },
-    servoCommand: cmds.servoCommand,
-    ergCommand: cmds.ergCommand,
+    ...commandOutputs(cmd),
     marker: {
       label: 'calibration_step_repeat',
-      details: {
-        protocolId: state.protocol.id,
-        stepIndex: state.stepIndex,
-        stepId: step.id,
-        phase: step.phase,
-        targetServo: step.targetServo ?? null,
-        targetPowerW: step.targetPowerW ?? null,
-      },
+      details: stepMarkerDetails(state.protocol.id, state.stepIndex, step),
     },
+    cueText: null,
+    upcomingCueText: null,
   };
 }
 
@@ -489,18 +685,21 @@ export function abortSession(
   nowMs: number,
 ): SessionTransitionResult {
   if (state.status !== 'running' && state.status !== 'paused') {
-    return { state, servoCommand: null, ergCommand: null, marker: null };
+    return noopTransition(state);
   }
+  const parkedCmd: LastTrainerCommand = { mode: 'servo', value: SERVO_LIMITS.PARKED_OFF };
   return {
     state: {
       ...state,
       status: 'aborted',
       lastTickMs: nowMs,
-      lastCommandedServo: SERVO_LIMITS.PARKED_OFF,
-      lastCommandedPowerW: null,
+      lastCommand: parkedCmd,
+      ...legacyCommandFields(parkedCmd),
+      lastErgRampCommandStepSec: null,
+      nextCueIndex: 0,
+      upcomingCountdownFired: false,
     },
-    servoCommand: SERVO_LIMITS.PARKED_OFF,
-    ergCommand: null,
+    ...commandOutputs(parkedCmd),
     marker: {
       label: 'calibration_abort',
       details: {
@@ -509,6 +708,8 @@ export function abortSession(
         samples: state.samples.length,
       },
     },
+    cueText: null,
+    upcomingCueText: null,
   };
 }
 
@@ -548,6 +749,7 @@ export function formatCalibrationCsvRow(row: CalibrationSampleRow): string {
     fmtInt(row.pmWatts),
     fmtInt(row.pmCadence),
     fmtInt(row.pcbTempC),
+    fmtInt(row.targetPowerW),
   ];
   return fields.map(escapeCsvField).join(',');
 }
@@ -566,7 +768,11 @@ export function formatCalibrationCsvFilename(
     [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-') +
     '_' +
     [pad(date.getHours()), pad(date.getMinutes()), pad(date.getSeconds())].join('-');
-  return `irt-cal-${protocolId}-${stamp}.csv`;
+  const safeId =
+    slugifyProtocolId(protocolId, 'workout')
+      .slice(0, 48)
+      .replace(/^[_-]+|[_-]+$/g, '') || 'workout';
+  return `irt-cal-${safeId}-${stamp}.csv`;
 }
 
 export function triggerCsvDownload(filename: string, csvContent: string): void {

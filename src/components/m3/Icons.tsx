@@ -163,6 +163,22 @@ export function DownloadIcon(props: IconProps) {
   );
 }
 
+export function UploadIcon(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z" />
+    </SvgIcon>
+  );
+}
+
+export function DeleteIcon(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
+    </SvgIcon>
+  );
+}
+
 export function ShareIcon(props: IconProps) {
   return (
     <SvgIcon {...props}>
@@ -207,6 +223,14 @@ export function InsightsIcon(props: IconProps) {
   return (
     <SvgIcon {...props}>
       <path d="m21 8-2.06 2.06a1 1 0 0 1-1.41 0L15 7.53l-4.29 4.3a1 1 0 0 1-1.42 0L7 9.53l-3.29 3.3a1 1 0 1 1-1.42-1.42l4-4a1 1 0 0 1 1.42 0L10 9.71l4.29-4.3a1 1 0 0 1 1.42 0L18.24 8l1.35-1.35A1 1 0 0 1 21 8zM3 19h18v-2H3v2z" />
+    </SvgIcon>
+  );
+}
+
+export function SidebarIcon(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M19 4H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM9 18H5V6h4v12zm10 0h-8V6h8v12z" />
     </SvgIcon>
   );
 }

@@ -84,6 +84,7 @@ import {
   RecordDotIcon,
   ScienceIcon,
   SensorsIcon,
+  SidebarIcon,
   SignalBarsIcon,
   SpeedIcon,
   StopIcon,
@@ -193,6 +194,16 @@ function getInitialSpeedUnit(): SpeedUnit {
   return 'kph';
 }
 
+function getInitialNavHidden(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem('irt-nav-hidden') === 'true';
+  } catch {
+    // Ignore storage errors in sandboxed iframes
+    return false;
+  }
+}
+
 function clampSliderValue(raw: string, min: number, max: number, fallback: number): number {
   const trimmed = raw.trim();
   if (!trimmed) return fallback;
@@ -205,6 +216,7 @@ export function App() {
   const ant = useAntDevice();
   const [activeTab, setActiveTab] = useState<NavTab>('bench');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [navHidden, setNavHidden] = useState<boolean>(getInitialNavHidden);
   const wakeLock = useWakeLock(activeTab === 'ride' || activeTab === 'calibration');
   const {
     needRefresh: [pwaNeedRefresh, setPwaNeedRefresh],
@@ -224,6 +236,14 @@ export function App() {
       meta.setAttribute('content', theme === 'dark' ? '#0e1416' : '#f5fafb');
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('irt-nav-hidden', String(navHidden));
+    } catch {
+      // Ignore storage errors in sandboxed iframes
+    }
+  }, [navHidden]);
 
   // Manual connect fields
   const [manualId, setManualId] = useState('0');
@@ -643,7 +663,7 @@ export function App() {
   };
 
   return (
-    <div className="md-shell">
+    <div className={`md-shell ${navHidden ? 'nav-hidden' : ''}`}>
       {/* Adaptive Navigation Rail (Tablet) / Standard Drawer (Desktop >= 1200px) */}
       <aside className="md-nav-rail" aria-label="Primary navigation">
         <div className="md-rail-brand">
@@ -749,6 +769,16 @@ export function App() {
         {/* M3 Top App Bar */}
         <header className="md-top-app-bar">
           <div className="md-top-bar-leading">
+            <button
+              type="button"
+              className="md-icon-btn md-nav-toggle-btn"
+              onClick={() => setNavHidden((prev) => !prev)}
+              aria-label={navHidden ? 'Show side panel' : 'Hide side panel'}
+              aria-pressed={navHidden}
+              title={navHidden ? 'Show side panel' : 'Hide side panel'}
+            >
+              <SidebarIcon size={22} />
+            </button>
             <span className="md-brand-mark md-mobile-brand" aria-hidden="true">
               <BikeIcon size={20} />
             </span>
@@ -949,6 +979,16 @@ export function App() {
                 setTrainerMode('erg');
                 setPowerInput(String(watts));
                 await ant.setTargetPower(watts);
+              }}
+              onSetTrackResistance={async (gradePct) => {
+                setTrainerMode('grade');
+                setGradeInput(String(gradePct));
+                await ant.setTrackResistance(gradePct);
+              }}
+              onSetBasicResistance={async (basicPct) => {
+                setTrainerMode('resistance');
+                setResInput(String(basicPct));
+                await ant.setBasicResistance(basicPct);
               }}
               onWritePowerAdjust={ant.writeFecPowerAdjust}
               onStartRecording={() => ant.startRecording(false)}
