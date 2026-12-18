@@ -22,6 +22,8 @@ export const ChannelPeriod = {
 } as const;
 
 export const AntPage = {
+  CALIBRATION_REQUEST_RESPONSE: 0x01,
+  CALIBRATION_IN_PROGRESS: 0x02,
   GENERAL_FE_DATA: 0x10,
   GENERAL_SETTINGS: 0x11,
   SPECIFIC_TRAINER_DATA: 0x19,
@@ -59,7 +61,17 @@ export const IrtCommand = {
   TOGGLE_BG_SCAN: 0x65,
   BLINK_LED: 0x66,
   SET_PARAMETER: 0x67,
+  CALIBRATION: 0x68,
 } as const;
+
+export const IrtCalibrationMode = {
+  ABORT: 0x00,
+  MAG_OFF_FRR: 0x01,
+  MAG_ON_KGAP: 0x02,
+} as const;
+
+export type IrtCalibrationModeValue =
+  (typeof IrtCalibrationMode)[keyof typeof IrtCalibrationMode];
 
 export const IrtSetParameterSubpage = {
   CHARGER: 21,
@@ -187,6 +199,35 @@ export interface BikePowerTelemetry {
   periodTicks?: number;
   accumulatedTorqueRaw?: number;
 }
+
+export type FecConditionCode = 'not_applicable' | 'too_low' | 'ok' | 'reserved';
+
+export interface FecCalibrationProgress {
+  zeroOffsetPending: boolean;
+  spinDownPending: boolean;
+  temperatureCondition: FecConditionCode;
+  speedCondition: FecConditionCode;
+  temperatureC?: number;
+  targetSpeedMps?: number;
+  targetSpinDownTimeMs?: number;
+}
+
+export interface FecCalibrationResponse {
+  zeroOffsetSuccess: boolean;
+  spinDownSuccess: boolean;
+  temperatureC?: number;
+  zeroOffset?: number;
+  spinDownTimeMs?: number;
+}
+
+export type SpinDownUiStage =
+  | 'idle'
+  | 'starting'
+  | 'warmup'
+  | 'accel'
+  | 'coast'
+  | 'passed'
+  | 'failed';
 
 export function accumulateRollover8(prevRaw: number | null, nextRaw: number): number {
   if (prevRaw === null) return 0;
@@ -433,7 +474,153 @@ export function decodeBikePowerData(data: ArrayLike<number>): BikePowerTelemetry
   return null;
 }
 
+const FEC_CONDITION_CODES: readonly FecConditionCode[] = [
+  'not_applicable',
+  'too_low',
+  'ok',
+  'reserved',
+];
+
+/**
+ * Decode ANT+ FE-C calibration temperature byte (0.5 °C resolution, -25.0 °C offset, 0xFF invalid).
+ */
+export function decodeFecCalibrationTemp(raw: number): number | undefined {
+  const b = raw & 0xff;
+  if (b === 0xff) return undefined;
+  return b * 0.5 - 25.0;
+}
+
+/**
+ * Decode ANT+ FE-C Page 0x02 (Calibration In Progress).
+ */
+export function decodeFecCalibrationProgress(data: ArrayLike<number>): FecCalibrationProgress {
+  if (data.length < 8) {
+    throw new Error(`Calibration progress payload too short (${data.length} < 8)`);
+  }
+  const page = data[0];
+  if (page !== AntPage.CALIBRATION_IN_PROGRESS) {
+    throw new Error(`Unexpected calibration progress page 0x${page.toString(16)}`);
+  }
+  const status = data[1] & 0xff;
+  const conditions = data[2] & 0xff;
+  const rawTargetSpeed = readU16LE(data, 4);
+  const rawTargetTime = readU16LE(data, 6);
+  return {
+    zeroOffsetPending: (status & 0x40) !== 0,
+    spinDownPending: (status & 0x80) !== 0,
+    temperatureCondition: FEC_CONDITION_CODES[(conditions >> 4) & 0x03],
+    speedCondition: FEC_CONDITION_CODES[(conditions >> 6) & 0x03],
+    temperatureC: decodeFecCalibrationTemp(data[3]),
+    targetSpeedMps: rawTargetSpeed === 0xffff ? undefined : rawTargetSpeed / 1000,
+    targetSpinDownTimeMs: rawTargetTime === 0xffff ? undefined : rawTargetTime,
+  };
+}
+
+/**
+ * Decode ANT+ FE-C Page 0x01 (Calibration Request and Response — trainer TX response).
+ */
+export function decodeFecCalibrationResponse(data: ArrayLike<number>): FecCalibrationResponse {
+  if (data.length < 8) {
+    throw new Error(`Calibration response payload too short (${data.length} < 8)`);
+  }
+  const page = data[0];
+  if (page !== AntPage.CALIBRATION_REQUEST_RESPONSE) {
+    throw new Error(`Unexpected calibration response page 0x${page.toString(16)}`);
+  }
+  const resp = data[1] & 0xff;
+  const rawZeroOffset = readU16LE(data, 4);
+  const rawSpinDownMs = readU16LE(data, 6);
+  return {
+    zeroOffsetSuccess: (resp & 0x40) !== 0,
+    spinDownSuccess: (resp & 0x80) !== 0,
+    temperatureC: decodeFecCalibrationTemp(data[3]),
+    zeroOffset: rawZeroOffset === 0xffff ? undefined : rawZeroOffset,
+    spinDownTimeMs: rawSpinDownMs === 0xffff ? undefined : rawSpinDownMs,
+  };
+}
+
+/**
+ * Derive guided Spin-Down Calibration UI stage from local request state and incoming
+ * ANT+ FE-C Page 0x02 (progress) / Page 0x01 (response) packets.
+ */
+export function deriveSpinDownUiStage(input: {
+  requested: boolean;
+  progress: FecCalibrationProgress | null;
+  response: FecCalibrationResponse | null;
+}): SpinDownUiStage {
+  if (input.response !== null) {
+    return input.response.spinDownSuccess ? 'passed' : 'failed';
+  }
+  if (input.progress !== null && input.progress.spinDownPending) {
+    if (input.progress.temperatureCondition === 'too_low') {
+      return 'warmup';
+    }
+    if (input.progress.speedCondition === 'ok') {
+      return 'coast';
+    }
+    if (input.progress.speedCondition === 'too_low') {
+      return 'accel';
+    }
+    if (input.progress.temperatureCondition === 'ok') {
+      return 'accel';
+    }
+  }
+  return input.requested ? 'starting' : 'idle';
+}
+
 // --- Encoders ---
+
+/**
+ * Encode standard ANT+ FE-C Page 0x01 Calibration Request.
+ * Defaults to Spin-Down only (`[0x01, 0x80, 0x00, ...]`).
+ */
+export function encodeFecCalibrationRequest(opts?: {
+  spinDown?: boolean;
+  zeroOffset?: boolean;
+}): Uint8Array {
+  const spinDown = opts?.spinDown ?? true;
+  const zeroOffset = opts?.zeroOffset ?? false;
+  const mask = (spinDown ? 0x80 : 0x00) | (zeroOffset ? 0x40 : 0x00);
+  return new Uint8Array([
+    AntPage.CALIBRATION_REQUEST_RESPONSE,
+    mask,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+  ]);
+}
+
+/**
+ * Encode IRT vendor Page 0xF0 command 0x68 (Spin-Down Calibration control).
+ * Modes: 0x00 Abort, 0x01 Mag-OFF F_rr (servo 2000), 0x02 Mag-ON k_gap (servo 1100).
+ * Flags: bit 0 (0x01) = skip_warmup (cleared automatically for Abort).
+ */
+export function encodeIrtCalibrationCommand(
+  mode: IrtCalibrationModeValue,
+  opts?: { skipWarmup?: boolean },
+): Uint8Array {
+  if (
+    mode !== IrtCalibrationMode.ABORT &&
+    mode !== IrtCalibrationMode.MAG_OFF_FRR &&
+    mode !== IrtCalibrationMode.MAG_ON_KGAP
+  ) {
+    throw new RangeError(`Invalid IRT calibration mode: ${String(mode)}`);
+  }
+  const flags = mode !== IrtCalibrationMode.ABORT && opts?.skipWarmup ? 0x01 : 0x00;
+  return new Uint8Array([
+    AntPage.IRT_SPECIFIC,
+    IrtCommand.CALIBRATION,
+    mode,
+    flags,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+  ]);
+}
 
 export function encodeIrtSpecificCommand(command: number, value?: number): Uint8Array {
   const raw = value === undefined ? 0xffff : value;

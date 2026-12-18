@@ -24,6 +24,8 @@ import {
   decodeBatteryStatus,
   decodeBikePowerData,
   decodeBootDiagnostics,
+  decodeFecCalibrationProgress,
+  decodeFecCalibrationResponse,
   decodeFecIrtSettings,
   decodeFecPowerAdjust,
   decodeFecUserConfig,
@@ -220,6 +222,24 @@ export function decodeAntPacketForLog(
     }
     if (page === AntPage.IRT_DIAGNOSTICS && source !== 'power_meter') {
       return stripUndefined(decodeBootDiagnostics(data) as unknown as Record<string, unknown>);
+    }
+    if (
+      page === AntPage.CALIBRATION_IN_PROGRESS &&
+      source !== 'power_meter' &&
+      deviceType !== DeviceType.BIKE_POWER
+    ) {
+      return stripUndefined(
+        decodeFecCalibrationProgress(data) as unknown as Record<string, unknown>,
+      );
+    }
+    if (
+      page === AntPage.CALIBRATION_REQUEST_RESPONSE &&
+      source !== 'power_meter' &&
+      deviceType !== DeviceType.BIKE_POWER
+    ) {
+      return stripUndefined(
+        decodeFecCalibrationResponse(data) as unknown as Record<string, unknown>,
+      );
     }
 
     if (deviceType !== undefined) {

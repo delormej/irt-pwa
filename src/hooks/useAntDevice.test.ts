@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEVICE_RX_TIMEOUT_MS,
+  buildMagOffSpinDownPayload,
   buildMoveServoPayloads,
   evaluateConnectionState,
+  inferSpinDownModeFromProgress,
+  shouldRefreshSettingsAfterSpinDown,
 } from './useAntDevice';
-import { AntPage, IrtCommand } from '../ant/irtProtocol';
+import {
+  AntPage,
+  IrtCalibrationMode,
+  IrtCommand,
+  decodeFecCalibrationProgress,
+  decodeFecCalibrationResponse,
+} from '../ant/irtProtocol';
 
 describe('evaluateConnectionState', () => {
   it('returns disconnected when there is no active device', () => {
@@ -106,5 +115,51 @@ describe('buildMoveServoPayloads', () => {
     expect(simParkSteps[0].payload[7]).toBe(0);
     expect(simParkSteps[1].payload[0]).toBe(AntPage.IRT_SPECIFIC);
     expect(simParkSteps[1].payload[1]).toBe(IrtCommand.SET_SERVO);
+  });
+});
+
+describe('Spin-down calibration hook helpers', () => {
+  it('uses standard FE-C Page 0x01 for Mag-OFF when skipWarmup is false and vendor 0xF0:0x68 when true', () => {
+    const standard = buildMagOffSpinDownPayload(false);
+    expect(Array.from(standard.payload)).toEqual([0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+
+    const bench = buildMagOffSpinDownPayload(true);
+    expect(Array.from(bench.payload)).toEqual([
+      AntPage.IRT_SPECIFIC,
+      IrtCommand.CALIBRATION,
+      IrtCalibrationMode.MAG_OFF_FRR,
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+    ]);
+  });
+
+  it('triggers Page 0xF2 refresh only after Mag-OFF pass (not on fail or Mag-ON pass)', () => {
+    const pass = decodeFecCalibrationResponse([0x01, 0x80, 0xff, 0x5a, 0xff, 0xff, 0x58, 0x16]);
+    const fail = decodeFecCalibrationResponse([0x01, 0x00, 0xff, 0x5a, 0xff, 0xff, 0xff, 0xff]);
+    const magOffProg = decodeFecCalibrationProgress([
+      0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x58, 0x16,
+    ]);
+    const magOnProg = decodeFecCalibrationProgress([
+      0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x38, 0x09,
+    ]);
+
+    expect(shouldRefreshSettingsAfterSpinDown(pass, 'mag_off', magOffProg)).toBe(true);
+    expect(shouldRefreshSettingsAfterSpinDown(fail, 'mag_off', magOffProg)).toBe(false);
+    expect(shouldRefreshSettingsAfterSpinDown(pass, 'mag_on', magOnProg)).toBe(false);
+    expect(shouldRefreshSettingsAfterSpinDown(pass, null, magOffProg)).toBe(true);
+    expect(shouldRefreshSettingsAfterSpinDown(pass, null, magOnProg)).toBe(false);
+  });
+
+  it('infers Mag-ON vs Mag-OFF mode from Page 0x02 targetSpinDownTimeMs (< 4000 ms => mag_on)', () => {
+    const magOn = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x38, 0x09]); // 2360 ms
+    const magOff = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x58, 0x16]); // 5720 ms
+    const unknown = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0xff, 0xff]); // undefined
+
+    expect(inferSpinDownModeFromProgress(magOn)).toBe('mag_on');
+    expect(inferSpinDownModeFromProgress(magOff)).toBe('mag_off');
+    expect(inferSpinDownModeFromProgress(unknown)).toBe('mag_off');
   });
 });

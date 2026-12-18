@@ -72,6 +72,7 @@ import { CalibrationLabView } from './components/CalibrationLabView';
 import { RideView } from './components/RideView';
 import { ServoModelExplorerView } from './components/ServoModelExplorerView';
 import { SettingsReferenceModal } from './components/SettingsReferenceCard';
+import { SpinDownCalibrationCard } from './components/SpinDownCalibrationCard';
 import {
   BikeIcon,
   BluetoothIcon,
@@ -633,6 +634,8 @@ export function App() {
       return (
         entry.channel !== ANT_CHANNEL_POWER_METER &&
         (entry.direction === 'TX' ||
+          entry.page === AntPage.CALIBRATION_REQUEST_RESPONSE ||
+          entry.page === AntPage.CALIBRATION_IN_PROGRESS ||
           entry.page === AntPage.IRT_EXTRA_INFO ||
           entry.page === AntPage.IRT_SETTINGS ||
           entry.page === AntPage.IRT_POWER_ADJUST ||
@@ -958,43 +961,60 @@ export function App() {
           </div>
 
           {activeTab === 'calibration' ? (
-            <CalibrationLabView
-              activeDevice={ant.activeDevice}
-              connectionState={ant.deviceConnectionState}
-              powerMeterDevice={ant.powerMeterDevice}
-              powerMeterConnectionState={ant.powerMeterConnectionState}
-              powerMeterTelemetry={ant.powerMeterTelemetry}
-              busy={ant.busy}
-              screenAwake={wakeLock.active}
-              recording={ant.recording}
-              extraInfo={ant.extraInfo}
-              telemetry={ant.telemetry}
-              fecPowerAdjust={ant.fecPowerAdjust}
-              onMoveServo={async (pos) => {
-                setTrainerMode('resistance');
-                setServoInput(pos);
-                await ant.moveServo(pos);
-              }}
-              onSetTargetPower={async (watts) => {
-                setTrainerMode('erg');
-                setPowerInput(String(watts));
-                await ant.setTargetPower(watts);
-              }}
-              onSetTrackResistance={async (gradePct) => {
-                setTrainerMode('grade');
-                setGradeInput(String(gradePct));
-                await ant.setTrackResistance(gradePct);
-              }}
-              onSetBasicResistance={async (basicPct) => {
-                setTrainerMode('resistance');
-                setResInput(String(basicPct));
-                await ant.setBasicResistance(basicPct);
-              }}
-              onWritePowerAdjust={ant.writeFecPowerAdjust}
-              onStartRecording={() => ant.startRecording(false)}
-              onStopRecording={ant.stopRecording}
-              onRecordMarker={ant.recordMarker}
-            />
+            <div className="md-stack">
+              <SpinDownCalibrationCard
+                connected={ant.activeDevice?.deviceType === DeviceType.FEC}
+                busy={ant.busy}
+                liveSpeedMps={ant.telemetry.speedMps}
+                fecSettings={ant.fecSettings}
+                stage={ant.spinDownStage}
+                activeMode={ant.spinDownMode}
+                progress={ant.spinDownProgress}
+                response={ant.spinDownResponse}
+                refreshingSettings={ant.spinDownRefreshingSettings}
+                onStartMagOff={ant.startMagOffSpinDown}
+                onStartMagOnKGap={ant.startMagOnKGapSpinDown}
+                onAbort={ant.abortSpinDown}
+                onClearResult={ant.clearSpinDownResult}
+              />
+              <CalibrationLabView
+                activeDevice={ant.activeDevice}
+                connectionState={ant.deviceConnectionState}
+                powerMeterDevice={ant.powerMeterDevice}
+                powerMeterConnectionState={ant.powerMeterConnectionState}
+                powerMeterTelemetry={ant.powerMeterTelemetry}
+                busy={ant.busy}
+                screenAwake={wakeLock.active}
+                recording={ant.recording}
+                extraInfo={ant.extraInfo}
+                telemetry={ant.telemetry}
+                fecPowerAdjust={ant.fecPowerAdjust}
+                onMoveServo={async (pos) => {
+                  setTrainerMode('resistance');
+                  setServoInput(pos);
+                  await ant.moveServo(pos);
+                }}
+                onSetTargetPower={async (watts) => {
+                  setTrainerMode('erg');
+                  setPowerInput(String(watts));
+                  await ant.setTargetPower(watts);
+                }}
+                onSetTrackResistance={async (gradePct) => {
+                  setTrainerMode('grade');
+                  setGradeInput(String(gradePct));
+                  await ant.setTrackResistance(gradePct);
+                }}
+                onSetBasicResistance={async (basicPct) => {
+                  setTrainerMode('resistance');
+                  setResInput(String(basicPct));
+                  await ant.setBasicResistance(basicPct);
+                }}
+                onWritePowerAdjust={ant.writeFecPowerAdjust}
+                onStartRecording={() => ant.startRecording(false)}
+                onStopRecording={ant.stopRecording}
+                onRecordMarker={ant.recordMarker}
+              />
+            </div>
           ) : activeTab === 'ride' ? (
             <RideView
               activeDevice={ant.activeDevice}

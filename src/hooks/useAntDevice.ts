@@ -15,17 +15,23 @@ import {
   BootDiagnostics,
   ChannelPeriod,
   DeviceType,
+  FecCalibrationProgress,
+  FecCalibrationResponse,
   FecIrtSettings,
   FecPowerAdjustSettings,
   FecUserConfig,
+  IrtCalibrationMode,
   IrtExtraInfo,
   ManufacturerInfo,
   ProductInfo,
+  SpinDownUiStage,
   TrainerTelemetry,
   accumulateRollover8,
   decodeBatteryStatus,
   decodeBikePowerData,
   decodeBootDiagnostics,
+  decodeFecCalibrationProgress,
+  decodeFecCalibrationResponse,
   decodeFecIrtSettings,
   decodeFecPowerAdjust,
   decodeFecUserConfig,
@@ -33,13 +39,16 @@ import {
   decodeManufacturerInfo,
   decodeProductInfo,
   decodeTrainerTelemetry,
+  deriveSpinDownUiStage,
   detectMidSessionReboot,
   encodeBasicResistance,
   encodeBlinkLed,
+  encodeFecCalibrationRequest,
   encodeFecWriteGapOffset,
   encodeFecWriteIrtSettings,
   encodeFecWritePowerAdjust,
   encodeFecWriteUserConfig,
+  encodeIrtCalibrationCommand,
   encodeRequestDataPage,
   encodeSetDfuMode,
   encodeSetServoPosition,
@@ -62,6 +71,56 @@ export interface ActiveDevice {
 }
 
 export type DeviceConnectionState = 'disconnected' | 'searching' | 'connected' | 'lost';
+
+export type SpinDownMode = 'mag_off' | 'mag_on';
+
+/**
+ * Select the ANT+ command for starting a Mag-OFF (F_rr) spin-down calibration.
+ * Standard FE-C Page 0x01 always enforces the firmware warmup gate; bench skip_warmup
+ * uses the IRT vendor Page 0xF0:0x68 command.
+ */
+export function buildMagOffSpinDownPayload(skipWarmup = false): {
+  payload: Uint8Array;
+  label: string;
+} {
+  if (skipWarmup) {
+    return {
+      payload: encodeIrtCalibrationCommand(IrtCalibrationMode.MAG_OFF_FRR, { skipWarmup: true }),
+      label: 'Start Mag-OFF F_rr Spin-Down (Skip Warmup)',
+    };
+  }
+  return {
+    payload: encodeFecCalibrationRequest({ spinDown: true }),
+    label: 'Start FE-C Spin-Down Calibration (Mag-OFF F_rr)',
+  };
+}
+
+/**
+ * Infer spin-down calibration mode from an ANT+ FE-C Page 0x02 target spin-down time.
+ * Firmware uses 2360 ms for Mag-ON (servo 1100) and 5720 ms for Mag-OFF (servo 2000).
+ */
+export function inferSpinDownModeFromProgress(progress: FecCalibrationProgress): SpinDownMode {
+  if (progress.targetSpinDownTimeMs !== undefined && progress.targetSpinDownTimeMs < 4000) {
+    return 'mag_on';
+  }
+  return 'mag_off';
+}
+
+/**
+ * Determine whether Page 0xF2 (IRT Settings, carrying updated F_rr) should be re-requested
+ * after receiving a Page 0x01 Calibration Response.
+ */
+export function shouldRefreshSettingsAfterSpinDown(
+  response: FecCalibrationResponse,
+  mode: SpinDownMode | null,
+  lastProgress: FecCalibrationProgress | null,
+): boolean {
+  if (!response.spinDownSuccess) return false;
+  if (mode === 'mag_on') return false;
+  if (mode === 'mag_off') return true;
+  if (!lastProgress) return true;
+  return inferSpinDownModeFromProgress(lastProgress) === 'mag_off';
+}
 
 /**
  * Firmware's `resistance_position_set()` (Page 0xF0 cmd 0x61) moves the servo directly
@@ -214,6 +273,11 @@ export function useAntDevice() {
   const [fecPowerAdjust, setFecPowerAdjust] = useState<FecPowerAdjustSettings | null>(null);
   const [bootDiagnostics, setBootDiagnostics] = useState<BootDiagnostics | null>(null);
   const [rebootDetectedInSession, setRebootDetectedInSession] = useState(false);
+  const [spinDownMode, setSpinDownMode] = useState<SpinDownMode | null>(null);
+  const [spinDownRequested, setSpinDownRequested] = useState(false);
+  const [spinDownProgress, setSpinDownProgress] = useState<FecCalibrationProgress | null>(null);
+  const [spinDownResponse, setSpinDownResponse] = useState<FecCalibrationResponse | null>(null);
+  const [spinDownRefreshingSettings, setSpinDownRefreshingSettings] = useState(false);
   const [packetLogs, setPacketLogs] = useState<PacketLogEntry[]>([]);
   const [logPaused, setLogPaused] = useState(false);
 
@@ -225,6 +289,13 @@ export function useAntDevice() {
   const fecUserConfigRef = useRef<FecUserConfig | null>(null);
   const fecPowerAdjustRef = useRef<FecPowerAdjustSettings | null>(null);
   const bootDiagnosticsRef = useRef<BootDiagnostics | null>(null);
+  const spinDownModeRef = useRef<SpinDownMode | null>(null);
+  const spinDownRequestedRef = useRef(false);
+  const spinDownProgressRef = useRef<FecCalibrationProgress | null>(null);
+  const spinDownResponseRef = useRef<FecCalibrationResponse | null>(null);
+  const spinDownRespHandledRef = useRef(false);
+  const spinDownRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spinDownRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const getSessionMetadata = useCallback(
     (): SessionMetadata => ({
@@ -360,14 +431,40 @@ export function useAntDevice() {
     return () => clearInterval(timer);
   }, [powerMeterDevice]);
 
+  const clearSpinDownRefreshTimers = useCallback(() => {
+    if (spinDownRefreshTimerRef.current !== null) {
+      clearTimeout(spinDownRefreshTimerRef.current);
+      spinDownRefreshTimerRef.current = null;
+    }
+    if (spinDownRefreshFallbackTimerRef.current !== null) {
+      clearTimeout(spinDownRefreshFallbackTimerRef.current);
+      spinDownRefreshFallbackTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
+      clearSpinDownRefreshTimers();
       if (recorderRef.current.isRecording) {
         void recorderRef.current.stop().catch(() => {});
       }
       void stickRef.current?.close();
     };
-  }, []);
+  }, [clearSpinDownRefreshTimers]);
+
+  const resetSpinDownState = useCallback(() => {
+    clearSpinDownRefreshTimers();
+    spinDownRequestedRef.current = false;
+    setSpinDownRequested(false);
+    spinDownModeRef.current = null;
+    setSpinDownMode(null);
+    spinDownProgressRef.current = null;
+    setSpinDownProgress(null);
+    spinDownResponseRef.current = null;
+    setSpinDownResponse(null);
+    spinDownRespHandledRef.current = false;
+    setSpinDownRefreshingSettings(false);
+  }, [clearSpinDownRefreshTimers]);
 
   const resetRide = useCallback(() => {
     prevElapsedRawRef.current = null;
@@ -509,6 +606,85 @@ export function useAntDevice() {
       }
 
       const page = data[0];
+      if (dev.deviceType === DeviceType.FEC && page === AntPage.CALIBRATION_IN_PROGRESS) {
+        const decoded = decodeFecCalibrationProgress(data);
+        if (decoded.spinDownPending && spinDownResponseRef.current !== null) {
+          clearSpinDownRefreshTimers();
+          spinDownResponseRef.current = null;
+          setSpinDownResponse(null);
+          spinDownModeRef.current = null;
+          spinDownRespHandledRef.current = false;
+          setSpinDownRefreshingSettings(false);
+        }
+        if (decoded.spinDownPending && spinDownModeRef.current === null) {
+          const inferred = inferSpinDownModeFromProgress(decoded);
+          spinDownModeRef.current = inferred;
+          setSpinDownMode(inferred);
+        }
+        spinDownProgressRef.current = decoded;
+        setSpinDownProgress(decoded);
+        return;
+      }
+      if (dev.deviceType === DeviceType.FEC && page === AntPage.CALIBRATION_REQUEST_RESPONSE) {
+        const decoded = decodeFecCalibrationResponse(data);
+        if (spinDownRespHandledRef.current) {
+          return;
+        }
+        spinDownRespHandledRef.current = true;
+        spinDownRequestedRef.current = false;
+        setSpinDownRequested(false);
+        spinDownResponseRef.current = decoded;
+        setSpinDownResponse(decoded);
+
+        const activeMode = spinDownModeRef.current;
+        const lastProgress = spinDownProgressRef.current;
+        recorderRef.current.recordMarker('spindown_result', {
+          mode: activeMode ?? 'external',
+          spinDownSuccess: decoded.spinDownSuccess,
+          ...(decoded.spinDownTimeMs !== undefined
+            ? { spinDownTimeMs: decoded.spinDownTimeMs }
+            : {}),
+          ...(decoded.temperatureC !== undefined ? { temperatureC: decoded.temperatureC } : {}),
+        });
+
+        if (decoded.spinDownSuccess) {
+          const timeLabel =
+            decoded.spinDownTimeMs !== undefined ? ` (${decoded.spinDownTimeMs} ms)` : '';
+          setStatusMessage(`Spin-down calibration passed${timeLabel}.`);
+          if (shouldRefreshSettingsAfterSpinDown(decoded, activeMode, lastProgress)) {
+            clearSpinDownRefreshTimers();
+            setSpinDownRefreshingSettings(true);
+            const targetDev = dev;
+            spinDownRefreshTimerRef.current = setTimeout(() => {
+              spinDownRefreshTimerRef.current = null;
+              if (activeDeviceRef.current !== targetDev || !stickRef.current?.isConnected) {
+                setSpinDownRefreshingSettings(false);
+                return;
+              }
+              spinDownRefreshFallbackTimerRef.current = setTimeout(() => {
+                spinDownRefreshFallbackTimerRef.current = null;
+                setSpinDownRefreshingSettings(false);
+              }, 3000);
+              void stickRef.current
+                .sendAcknowledged(
+                  encodeRequestDataPage(AntPage.IRT_SETTINGS),
+                  3,
+                  'Refresh 0xF2 after Mag-OFF Spin-Down',
+                )
+                .catch(() => {
+                  if (spinDownRefreshFallbackTimerRef.current !== null) {
+                    clearTimeout(spinDownRefreshFallbackTimerRef.current);
+                    spinDownRefreshFallbackTimerRef.current = null;
+                  }
+                  setSpinDownRefreshingSettings(false);
+                });
+            }, 850);
+          }
+        } else {
+          setStatusMessage('Spin-down calibration failed or aborted.');
+        }
+        return;
+      }
       if (page === AntPage.IRT_EXTRA_INFO) {
         const decoded = decodeIrtExtraInfo(data);
         latestExtraRef.current = decoded;
@@ -540,6 +716,13 @@ export function useAntDevice() {
         const decoded = decodeFecIrtSettings(data);
         fecSettingsRef.current = decoded;
         setFecSettings(decoded);
+        if (spinDownRefreshTimerRef.current === null) {
+          if (spinDownRefreshFallbackTimerRef.current !== null) {
+            clearTimeout(spinDownRefreshFallbackTimerRef.current);
+            spinDownRefreshFallbackTimerRef.current = null;
+          }
+          setSpinDownRefreshingSettings(false);
+        }
         recorderRef.current.recordMeta(getSessionMetadata());
         return;
       }
@@ -596,7 +779,7 @@ export function useAntDevice() {
         recordRidePoint(Date.now());
       }
     },
-    [getSessionMetadata, recordRidePoint],
+    [clearSpinDownRefreshTimers, getSessionMetadata, recordRidePoint],
   );
 
   const buildPacketContext = useCallback((channel: number): PacketRecordContext => {
@@ -686,7 +869,8 @@ export function useAntDevice() {
     bootDiagnosticsRef.current = null;
     setBootDiagnostics(null);
     setRebootDetectedInSession(false);
-  }, []);
+    resetSpinDownState();
+  }, [resetSpinDownState]);
 
   const connectStick = useCallback(async () => {
     setError(null);
@@ -904,6 +1088,7 @@ export function useAntDevice() {
         setFecPowerAdjust(null);
         setBootDiagnostics(null);
         setRebootDetectedInSession(false);
+        resetSpinDownState();
 
         activeDeviceRef.current = null;
         connectedAtMsRef.current = null;
@@ -925,7 +1110,7 @@ export function useAntDevice() {
         setBusy(false);
       }
     },
-    [getSessionMetadata, resetRide],
+    [getSessionMetadata, resetRide, resetSpinDownState],
   );
 
   const connectPowerMeter = useCallback(
@@ -1054,6 +1239,85 @@ export function useAntDevice() {
       sendPayload(encodeTrackResistance(gradePct, crr), `Track Grade ${gradePct}%`),
     [sendPayload],
   );
+
+  const startMagOffSpinDown = useCallback(
+    async (opts?: { skipWarmup?: boolean }) => {
+      const skipWarmup = Boolean(opts?.skipWarmup);
+      clearSpinDownRefreshTimers();
+      spinDownModeRef.current = 'mag_off';
+      setSpinDownMode('mag_off');
+      spinDownProgressRef.current = null;
+      setSpinDownProgress(null);
+      spinDownResponseRef.current = null;
+      setSpinDownResponse(null);
+      spinDownRespHandledRef.current = false;
+      setSpinDownRefreshingSettings(false);
+      spinDownRequestedRef.current = true;
+      setSpinDownRequested(true);
+
+      const { payload, label } = buildMagOffSpinDownPayload(skipWarmup);
+      try {
+        await sendPayload(payload, label);
+        recorderRef.current.recordMarker('spindown_start', { mode: 'mag_off', skipWarmup });
+      } catch (err) {
+        spinDownRequestedRef.current = false;
+        setSpinDownRequested(false);
+        spinDownModeRef.current = null;
+        setSpinDownMode(null);
+        throw err;
+      }
+    },
+    [clearSpinDownRefreshTimers, sendPayload],
+  );
+
+  const startMagOnKGapSpinDown = useCallback(
+    async (opts?: { skipWarmup?: boolean }) => {
+      const skipWarmup = Boolean(opts?.skipWarmup);
+      clearSpinDownRefreshTimers();
+      spinDownModeRef.current = 'mag_on';
+      setSpinDownMode('mag_on');
+      spinDownProgressRef.current = null;
+      setSpinDownProgress(null);
+      spinDownResponseRef.current = null;
+      setSpinDownResponse(null);
+      spinDownRespHandledRef.current = false;
+      setSpinDownRefreshingSettings(false);
+      spinDownRequestedRef.current = true;
+      setSpinDownRequested(true);
+
+      const payload = encodeIrtCalibrationCommand(IrtCalibrationMode.MAG_ON_KGAP, { skipWarmup });
+      const label = skipWarmup
+        ? 'Start Mag-ON k_gap Spin-Down (Skip Warmup)'
+        : 'Start Mag-ON k_gap Spin-Down';
+      try {
+        await sendPayload(payload, label);
+        recorderRef.current.recordMarker('spindown_start', { mode: 'mag_on', skipWarmup });
+      } catch (err) {
+        spinDownRequestedRef.current = false;
+        setSpinDownRequested(false);
+        spinDownModeRef.current = null;
+        setSpinDownMode(null);
+        throw err;
+      }
+    },
+    [clearSpinDownRefreshTimers, sendPayload],
+  );
+
+  const abortSpinDown = useCallback(async () => {
+    const payload = encodeIrtCalibrationCommand(IrtCalibrationMode.ABORT);
+    await sendPayload(payload, 'Abort Spin-Down Calibration');
+    spinDownRequestedRef.current = false;
+    setSpinDownRequested(false);
+    if (spinDownProgressRef.current === null) {
+      spinDownModeRef.current = null;
+      setSpinDownMode(null);
+    }
+    recorderRef.current.recordMarker('spindown_abort');
+  }, [sendPayload]);
+
+  const clearSpinDownResult = useCallback(() => {
+    resetSpinDownState();
+  }, [resetSpinDownState]);
 
   const readAllCalibration = useCallback(async () => {
     const stick = stickRef.current;
@@ -1275,6 +1539,12 @@ export function useAntDevice() {
     recorderRef.current.recordMarker(label, details);
   }, []);
 
+  const spinDownStage: SpinDownUiStage = deriveSpinDownUiStage({
+    requested: spinDownRequested,
+    progress: spinDownProgress,
+    response: spinDownResponse,
+  });
+
   return {
     webUsbSupported,
     fileSystemSaveSupported,
@@ -1307,6 +1577,11 @@ export function useAntDevice() {
     fecPowerAdjust,
     bootDiagnostics,
     rebootDetectedInSession,
+    spinDownStage,
+    spinDownMode,
+    spinDownProgress,
+    spinDownResponse,
+    spinDownRefreshingSettings,
     packetLogs,
     logPaused,
     setLogPaused,
@@ -1328,6 +1603,10 @@ export function useAntDevice() {
     setBasicResistance,
     setTargetPower,
     setTrackResistance,
+    startMagOffSpinDown,
+    startMagOnKGapSpinDown,
+    abortSpinDown,
+    clearSpinDownResult,
     readAllCalibration,
     writeFecSettings,
     writeFecGapOffset,
