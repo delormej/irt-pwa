@@ -148,9 +148,9 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; title: string 
   { id: 'ride', label: 'Live Ride', shortLabel: 'Ride', title: 'Live Ride' },
   {
     id: 'calibration',
-    label: 'Calibration Lab',
+    label: 'Calibration',
     shortLabel: 'Calibrate',
-    title: 'Calibration Lab',
+    title: 'Calibration',
   },
   {
     id: 'explorer',
@@ -313,6 +313,9 @@ export function App() {
   const [gapOffset, setGapOffset] = useState('0');
   const [persistSettings, setPersistSettings] = useState(true);
   const [showSettingsRef, setShowSettingsRef] = useState(false);
+  const [showAdvancedCalibration, setShowAdvancedCalibration] = useState(false);
+  const [skipWarmup, setSkipWarmup] = useState(false);
+  const [calibrationLabOpen, setCalibrationLabOpen] = useState(false);
 
   // Weight & FE-C power meter pairing (0xF3) fields
   const [bikeWeightInput, setBikeWeightInput] = useState(() =>
@@ -1683,8 +1686,11 @@ export function App() {
               <SpinDownCalibrationCard
                 connected={ant.activeDevice?.deviceType === DeviceType.FEC}
                 busy={ant.busy}
+                speedUnit={speedUnit}
                 liveSpeedMps={ant.telemetry.speedMps}
                 fecSettings={ant.fecSettings}
+                previousRr={ant.spinDownPreviousRr}
+                skipWarmup={skipWarmup}
                 stage={ant.spinDownStage}
                 activeMode={ant.spinDownMode}
                 progress={ant.spinDownProgress}
@@ -1695,43 +1701,137 @@ export function App() {
                 onAbort={ant.abortSpinDown}
                 onClearResult={ant.clearSpinDownResult}
               />
-              <CalibrationLabView
-                activeDevice={ant.activeDevice}
-                connectionState={ant.deviceConnectionState}
-                powerMeterDevice={ant.powerMeterDevice}
-                powerMeterConnectionState={ant.powerMeterConnectionState}
-                powerMeterTelemetry={ant.powerMeterTelemetry}
-                busy={ant.busy}
-                screenAwake={wakeLock.active}
-                recording={ant.recording}
-                extraInfo={ant.extraInfo}
-                telemetry={ant.telemetry}
-                fecPowerAdjust={ant.fecPowerAdjust}
-                onMoveServo={async (pos) => {
-                  setTrainerMode('resistance');
-                  setServoInput(pos);
-                  await ant.moveServo(pos);
-                }}
-                onSetTargetPower={async (watts) => {
-                  setTrainerMode('erg');
-                  setPowerInput(String(watts));
-                  await ant.setTargetPower(watts);
-                }}
-                onSetTrackResistance={async (gradePct) => {
-                  setTrainerMode('grade');
-                  setGradeInput(String(gradePct));
-                  await ant.setTrackResistance(gradePct);
-                }}
-                onSetBasicResistance={async (basicPct) => {
-                  setTrainerMode('resistance');
-                  setResInput(String(basicPct));
-                  await ant.setBasicResistance(basicPct);
-                }}
-                onWritePowerAdjust={ant.writeFecPowerAdjust}
-                onStartRecording={() => ant.startRecording(false)}
-                onStopRecording={ant.stopRecording}
-                onRecordMarker={ant.recordMarker}
-              />
+
+              <section className="md-cal-advanced" aria-label="Advanced calibration tools">
+                <div className="md-cal-advanced-header">
+                  <button
+                    type="button"
+                    className="md-cal-advanced-trigger"
+                    onClick={() => setShowAdvancedCalibration((prev) => !prev)}
+                    aria-expanded={showAdvancedCalibration}
+                  >
+                    <span className="md-cal-advanced-icon">
+                      <TuneIcon size={18} />
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="md-cal-advanced-title">Show advanced</div>
+                      <div className="md-cal-advanced-sub">
+                        Warmup override and Calibration Lab tools
+                      </div>
+                    </div>
+                  </button>
+                  <MdSwitch
+                    checked={showAdvancedCalibration}
+                    onChange={setShowAdvancedCalibration}
+                    ariaLabel="Show advanced calibration options"
+                  />
+                </div>
+
+                {showAdvancedCalibration && (
+                  <div className="md-cal-advanced-body">
+                    <div className="md-cal-advanced-row">
+                      <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+                        <div className="md-cal-advanced-row-title">
+                          Skip warmup (bench override)
+                        </div>
+                        <div className="md-cal-advanced-row-desc">
+                          Bypasses the ~5 min tire warmup requirement. Use only when rollers are
+                          already warm or on a test bench.
+                        </div>
+                      </div>
+                      <MdSwitch
+                        checked={skipWarmup}
+                        onChange={setSkipWarmup}
+                        ariaLabel="Skip warmup bench override"
+                        disabled={
+                          ant.spinDownStage === 'starting' ||
+                          ant.spinDownStage === 'warmup' ||
+                          ant.spinDownStage === 'accel' ||
+                          ant.spinDownStage === 'coast'
+                        }
+                      />
+                    </div>
+
+                    <div className="md-cal-advanced-row">
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 12,
+                          flex: '1 1 240px',
+                          minWidth: 0,
+                        }}
+                      >
+                        <span className="md-cal-lab-icon">
+                          <ScienceIcon size={18} />
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="md-cal-advanced-row-title">
+                            Calibration Lab &amp; Workout Player
+                          </div>
+                          <div className="md-cal-advanced-row-desc">
+                            Power-meter sweeps, ERG/SIM verification rides, .zwo/.mrc/.erg import,
+                            CSV &amp; .jsonl logging, roller PM pass-through.
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="md-btn md-btn-tonal sm"
+                        aria-expanded={calibrationLabOpen}
+                        onClick={() => setCalibrationLabOpen((prev) => !prev)}
+                      >
+                        <span>{calibrationLabOpen ? 'Hide Lab' : 'Open Lab'}</span>
+                        <span
+                          className={`md-scan-chevron ${calibrationLabOpen ? 'expanded' : ''}`}
+                        >
+                          <ChevronDownIcon size={16} />
+                        </span>
+                      </button>
+                    </div>
+
+                    {calibrationLabOpen && (
+                      <CalibrationLabView
+                        activeDevice={ant.activeDevice}
+                        connectionState={ant.deviceConnectionState}
+                        powerMeterDevice={ant.powerMeterDevice}
+                        powerMeterConnectionState={ant.powerMeterConnectionState}
+                        powerMeterTelemetry={ant.powerMeterTelemetry}
+                        busy={ant.busy}
+                        screenAwake={wakeLock.active}
+                        recording={ant.recording}
+                        extraInfo={ant.extraInfo}
+                        telemetry={ant.telemetry}
+                        fecPowerAdjust={ant.fecPowerAdjust}
+                        onMoveServo={async (pos) => {
+                          setTrainerMode('resistance');
+                          setServoInput(pos);
+                          await ant.moveServo(pos);
+                        }}
+                        onSetTargetPower={async (watts) => {
+                          setTrainerMode('erg');
+                          setPowerInput(String(watts));
+                          await ant.setTargetPower(watts);
+                        }}
+                        onSetTrackResistance={async (gradePct) => {
+                          setTrainerMode('grade');
+                          setGradeInput(String(gradePct));
+                          await ant.setTrackResistance(gradePct);
+                        }}
+                        onSetBasicResistance={async (basicPct) => {
+                          setTrainerMode('resistance');
+                          setResInput(String(basicPct));
+                          await ant.setBasicResistance(basicPct);
+                        }}
+                        onWritePowerAdjust={ant.writeFecPowerAdjust}
+                        onStartRecording={() => ant.startRecording(false)}
+                        onStopRecording={ant.stopRecording}
+                        onRecordMarker={ant.recordMarker}
+                      />
+                    )}
+                  </div>
+                )}
+              </section>
             </div>
           ) : activeTab === 'ride' ? (
             <RideView

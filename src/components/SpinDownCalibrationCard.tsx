@@ -1,29 +1,33 @@
-import { type CSSProperties, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FecCalibrationProgress,
   FecCalibrationResponse,
-  FecConditionCode,
   FecIrtSettings,
   SpinDownUiStage,
 } from '../ant/irtProtocol';
-import { mpsToDisplaySpeed } from '../ant/speedUnits';
+import { mpsToDisplaySpeed, SpeedUnit } from '../ant/speedUnits';
 import { SpinDownMode } from '../hooks/useAntDevice';
 import {
+  ArrowForwardIcon,
+  BoltIcon,
   CheckIcon,
   InfoIcon,
   PlayIcon,
   ReplayIcon,
   SpeedIcon,
   StopIcon,
+  ThermostatIcon,
   WarningIcon,
 } from './m3/Icons';
-import { MdSwitch } from './m3/MdSwitch';
 
-interface SpinDownCalibrationCardProps {
+export interface SpinDownCalibrationCardProps {
   connected: boolean;
   busy: boolean;
+  speedUnit: SpeedUnit;
   liveSpeedMps?: number;
   fecSettings: FecIrtSettings | null;
+  previousRr: number | null;
+  skipWarmup: boolean;
   stage: SpinDownUiStage;
   activeMode: SpinDownMode | null;
   progress: FecCalibrationProgress | null;
@@ -36,17 +40,72 @@ interface SpinDownCalibrationCardProps {
 }
 
 const DEFAULT_TARGET_SPEED_MPS = 11.18;
+const DEFAULT_WARMUP_SPEED_MPS = 6.71; // ~15.0 mph / 24.1 kph
+const COAST_STOP_SPEED_MPS = 2.0; // ~4.5 mph / 7.2 kph
 export const DEFAULT_MAG_OFF_TARGET_MS = 5720;
 export const DEFAULT_MAG_ON_TARGET_MS = 1830;
 
 type StepStatus = 'pending' | 'active' | 'done' | 'error';
+
+export function formatSpinDownSpeed(mps: number, unit: SpeedUnit): string {
+  return `${mpsToDisplaySpeed(mps, unit).toFixed(1)} ${unit}`;
+}
+
+export function computeValueDelta(
+  before: number,
+  after: number,
+): { delta: number; pct: number | null } {
+  const delta = after - before;
+  const pct = before !== 0 ? (delta / before) * 100 : null;
+  return { delta, pct };
+}
+
+export function computeCoastGaugeMetrics(
+  measuredMs: number,
+  targetMs: number,
+): {
+  measuredS: number;
+  refS: number;
+  diffS: number;
+  diffPct: number | null;
+  minS: number;
+  maxS: number;
+  refPct: number;
+  measuredPct: number;
+} {
+  const measuredS = measuredMs / 1000;
+  const refS = targetMs / 1000;
+  const diffS = measuredS - refS;
+  const diffPct = refS > 0 ? (diffS / refS) * 100 : null;
+  const minS = refS * 0.72;
+  const maxS = refS * 1.28;
+  const span = maxS - minS;
+  const clampPct = (val: number) =>
+    span > 0 ? Math.max(4, Math.min(96, ((val - minS) / span) * 100)) : 50;
+  return {
+    measuredS,
+    refS,
+    diffS,
+    diffPct,
+    minS,
+    maxS,
+    refPct: clampPct(refS),
+    measuredPct: clampPct(measuredS),
+  };
+}
+
+function formatSigned(val: number, decimals: number): string {
+  const fixed = val.toFixed(decimals);
+  // Avoid displaying "-0.00"
+  if (Number(fixed) === 0) return `0.${'0'.repeat(decimals)}`;
+  return val > 0 ? `+${fixed}` : fixed;
+}
 
 function getStepStatuses(stage: SpinDownUiStage): [StepStatus, StepStatus, StepStatus, StepStatus] {
   switch (stage) {
     case 'idle':
       return ['pending', 'pending', 'pending', 'pending'];
     case 'starting':
-      return ['active', 'pending', 'pending', 'pending'];
     case 'warmup':
       return ['active', 'pending', 'pending', 'pending'];
     case 'accel':
@@ -56,30 +115,18 @@ function getStepStatuses(stage: SpinDownUiStage): [StepStatus, StepStatus, StepS
     case 'passed':
       return ['done', 'done', 'done', 'done'];
     case 'failed':
-      return ['done', 'done', 'done', 'error'];
-  }
-}
-
-function formatSpeedMph(mps: number): string {
-  return `${mpsToDisplaySpeed(mps, 'mph').toFixed(1)} mph`;
-}
-
-function formatConditionLabel(code: FecConditionCode): string {
-  switch (code) {
-    case 'ok':
-      return 'OK';
-    case 'too_low':
-      return 'Low';
-    default:
-      return '—';
+      return ['done', 'done', 'error', 'pending'];
   }
 }
 
 export function SpinDownCalibrationCard({
   connected,
   busy,
+  speedUnit,
   liveSpeedMps,
   fecSettings,
+  previousRr,
+  skipWarmup,
   stage,
   activeMode,
   progress,
@@ -91,29 +138,48 @@ export function SpinDownCalibrationCard({
   onClearResult,
 }: SpinDownCalibrationCardProps) {
   const [selectedMode, setSelectedMode] = useState<SpinDownMode>('mag_off');
-  const [skipWarmup, setSkipWarmup] = useState(false);
+  const [coastElapsedS, setCoastElapsedS] = useState(0);
+
+  // Track real elapsed coasting seconds while in the coast stage
+  useEffect(() => {
+    if (stage !== 'coast') {
+      setCoastElapsedS(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setCoastElapsedS(0);
+    const id = window.setInterval(() => {
+      setCoastElapsedS((Date.now() - startedAt) / 1000);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [stage]);
 
   const isActive =
     stage === 'starting' || stage === 'warmup' || stage === 'accel' || stage === 'coast';
   const isResult = stage === 'passed' || stage === 'failed';
   const effectiveMode: SpinDownMode = isActive || isResult ? (activeMode ?? selectedMode) : selectedMode;
+  const isMagOn = effectiveMode === 'mag_on';
 
   const targetSpeedMps = progress?.targetSpeedMps ?? DEFAULT_TARGET_SPEED_MPS;
   const targetSpinDownMs =
     progress?.targetSpinDownTimeMs ??
-    (effectiveMode === 'mag_on' ? DEFAULT_MAG_ON_TARGET_MS : DEFAULT_MAG_OFF_TARGET_MS);
+    (isMagOn ? DEFAULT_MAG_ON_TARGET_MS : DEFAULT_MAG_OFF_TARGET_MS);
   const ambientTempC = progress?.temperatureC ?? response?.temperatureC;
   const speedPct =
     liveSpeedMps !== undefined && targetSpeedMps > 0
       ? Math.min(100, Math.max(0, Math.round((liveSpeedMps / targetSpeedMps) * 100)))
       : 0;
 
+  const targetSpeedLabel = formatSpinDownSpeed(targetSpeedMps, speedUnit);
+  const warmupSpeedLabel = formatSpinDownSpeed(DEFAULT_WARMUP_SPEED_MPS, speedUnit);
+  const stopSpeedLabel = formatSpinDownSpeed(COAST_STOP_SPEED_MPS, speedUnit);
+
   const stepStatuses = getStepStatuses(stage);
   const steps = [
-    { key: 'warmup', label: '1. Warmup', status: stepStatuses[0] },
-    { key: 'accel', label: '2. Accelerate', status: stepStatuses[1] },
-    { key: 'coast', label: '3. Coast', status: stepStatuses[2] },
-    { key: 'result', label: '4. Result', status: stepStatuses[3] },
+    { key: 'warmup', label: 'Warm up', status: stepStatuses[0] },
+    { key: 'accel', label: 'Speed up', status: stepStatuses[1] },
+    { key: 'coast', label: 'Coast', status: stepStatuses[2] },
+    { key: 'done', label: 'Done', status: stepStatuses[3] },
   ] as const;
 
   const statusChip = (() => {
@@ -121,25 +187,29 @@ export function SpinDownCalibrationCard({
       case 'starting':
         return <span className="md-chip warn">Starting…</span>;
       case 'warmup':
-        return <span className="md-chip warn">Warmup Required</span>;
+        return <span className="md-chip warn">Warming up</span>;
       case 'accel':
-        return <span className="md-chip primary">Accelerate</span>;
+        return <span className="md-chip primary">Speed up</span>;
       case 'coast':
-        return <span className="md-chip tertiary">Coasting…</span>;
+        return <span className="md-chip tertiary">Coasting</span>;
       case 'passed':
         return (
           <span className="md-chip ok">
-            <CheckIcon size={14} /> Passed
+            <CheckIcon size={14} /> Saved
           </span>
         );
       case 'failed':
         return (
           <span className="md-chip danger">
-            <WarningIcon size={14} /> Failed / Aborted
+            <WarningIcon size={14} /> Stopped
           </span>
         );
       default:
-        return <span className="md-chip">{connected ? 'Ready' : 'Roller Disconnected'}</span>;
+        return (
+          <span className={`md-chip ${connected ? 'ok' : ''}`}>
+            {connected ? 'Roller ready' : 'Roller disconnected'}
+          </span>
+        );
     }
   })();
 
@@ -151,384 +221,550 @@ export function SpinDownCalibrationCard({
     }
   };
 
-  const stepPillStyle = (status: StepStatus): CSSProperties => {
-    if (status === 'active') {
-      return {
-        background: 'var(--md-sys-color-primary-container)',
-        color: 'var(--md-sys-color-on-primary-container)',
-        border: '1px solid var(--md-sys-color-primary)',
-        fontWeight: 600,
-      };
-    }
-    if (status === 'done') {
-      return {
-        background: 'var(--md-ext-color-success-container)',
-        color: 'var(--md-ext-color-on-success-container)',
-        border: '1px solid transparent',
-        fontWeight: 500,
-      };
-    }
-    if (status === 'error') {
-      return {
-        background: 'var(--md-sys-color-error-container)',
-        color: 'var(--md-sys-color-on-error-container)',
-        border: '1px solid var(--md-sys-color-error)',
-        fontWeight: 600,
-      };
-    }
-    return {
-      background: 'var(--md-sys-color-surface-container)',
-      color: 'var(--md-sys-color-on-surface-variant)',
-      border: '1px solid var(--md-sys-color-outline-variant)',
-    };
+  const handleNextMagStrength = () => {
+    setSelectedMode('mag_on');
+    onClearResult();
   };
 
-  return (
-    <section className="md-card">
-      <div className="md-card-header">
-        <div className="md-card-title-group">
-          <span className="md-card-icon">
-            <SpeedIcon size={22} />
-          </span>
-          <div>
-            <h2>Spin-Down Calibration</h2>
-            <p className="md-muted" style={{ margin: 0, fontSize: '0.8rem' }}>
-              Measure tire rolling resistance (F_rr) or magnetic air-gap scale (k_gap) directly on
-              the roller
-            </p>
+  const renderStepper = () => (
+    <div className="md-sd-stepper" aria-label="Calibration progress">
+      {steps.map((step) => (
+        <div key={step.key} className={`md-sd-stepper-item ${step.status}`}>
+          <div className="md-sd-stepper-bar" />
+          <div className="md-sd-stepper-label">
+            {step.status === 'done' && <CheckIcon size={13} />}
+            {step.status === 'error' && <WarningIcon size={13} />}
+            <span>{step.label}</span>
           </div>
         </div>
-        <div className="md-row">{statusChip}</div>
+      ))}
+    </div>
+  );
+
+  const renderCancelButton = () => (
+    <div className="md-sd-actions">
+      <button
+        type="button"
+        className="md-btn md-sd-cancel-btn"
+        disabled={!connected || busy}
+        onClick={() => void onAbort().catch(() => {})}
+      >
+        <StopIcon size={16} />
+        Cancel test
+      </button>
+    </div>
+  );
+
+  const rrDelta =
+    !isMagOn && previousRr !== null && fecSettings !== null
+      ? computeValueDelta(previousRr, fecSettings.rr)
+      : null;
+
+  const gauge =
+    response?.spinDownTimeMs !== undefined && targetSpinDownMs > 0
+      ? computeCoastGaugeMetrics(response.spinDownTimeMs, targetSpinDownMs)
+      : null;
+
+  return (
+    <section className="md-card md-sd-card">
+      <div className="md-sd-header">
+        <h2 className="md-sd-title">Roller Calibration</h2>
+        {statusChip}
       </div>
 
-      <div className="md-stack" style={{ gap: 14 }}>
-        {/* Mode Selector & Bench Skip-Warmup Toggle */}
-        <div
-          className="md-row"
-          style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}
-        >
-          <div className="md-segmented" role="group" aria-label="Spin-down calibration mode">
+      {stage === 'idle' && (
+        <div className="md-stack" style={{ gap: 18 }}>
+          <div className="md-sd-mode-grid" role="radiogroup" aria-label="Choose calibration test">
             <button
               type="button"
-              className={`md-segmented-btn ${effectiveMode === 'mag_off' ? 'selected' : ''}`}
+              role="radio"
+              aria-checked={effectiveMode === 'mag_off'}
               disabled={isActive}
+              className={`md-sd-mode-card ${effectiveMode === 'mag_off' ? 'selected' : ''}`}
               onClick={() => setSelectedMode('mag_off')}
             >
-              {effectiveMode === 'mag_off' && <CheckIcon size={16} />}
-              Rolling Resistance (Mag-OFF)
+              <div className="md-sd-mode-top">
+                <div className="md-sd-mode-heading">
+                  <span className="md-sd-mode-icon">
+                    <SpeedIcon size={19} />
+                  </span>
+                  <div>
+                    <div className="md-sd-mode-title">Rolling Resistance</div>
+                    <div className="md-sd-mode-sub">Quick tire &amp; roller check (magnet off)</div>
+                  </div>
+                </div>
+                <span className="md-sd-radio" aria-hidden="true">
+                  {effectiveMode === 'mag_off' && <CheckIcon size={13} />}
+                </span>
+              </div>
+              <p className="md-sd-mode-when">Run after changing tires, pressure, or season.</p>
+              <div className="md-sd-mode-meta tabular">
+                <span>~5 min</span>
+                {fecSettings && (
+                  <>
+                    <span>·</span>
+                    <span>Current: {fecSettings.rr.toFixed(2)} N</span>
+                  </>
+                )}
+              </div>
             </button>
+
             <button
               type="button"
-              className={`md-segmented-btn ${effectiveMode === 'mag_on' ? 'selected' : ''}`}
+              role="radio"
+              aria-checked={effectiveMode === 'mag_on'}
               disabled={isActive}
+              className={`md-sd-mode-card ${effectiveMode === 'mag_on' ? 'selected' : ''}`}
               onClick={() => setSelectedMode('mag_on')}
             >
-              {effectiveMode === 'mag_on' && <CheckIcon size={16} />}
-              Magnetic Scale · k_gap (Mag-ON)
+              <div className="md-sd-mode-top">
+                <div className="md-sd-mode-heading">
+                  <span className="md-sd-mode-icon">
+                    <BoltIcon size={19} />
+                  </span>
+                  <div>
+                    <div className="md-sd-mode-title">Magnet Strength</div>
+                    <div className="md-sd-mode-sub">
+                      Checks magnetic resistance scale (magnet on)
+                    </div>
+                  </div>
+                </div>
+                <span className="md-sd-radio" aria-hidden="true">
+                  {effectiveMode === 'mag_on' && <CheckIcon size={13} />}
+                </span>
+              </div>
+              <p className="md-sd-mode-when">Run after service or if watts feel high/low.</p>
+              <div className="md-sd-mode-meta tabular">
+                <span>~5 min</span>
+                <span>·</span>
+                <span>Run after Rolling Resistance</span>
+              </div>
             </button>
           </div>
 
-          <MdSwitch
-            checked={skipWarmup}
-            onChange={setSkipWarmup}
-            disabled={isActive}
-            label="Skip Warmup (Bench Override)"
-          />
-        </div>
-
-        {/* Mode Prerequisite & Command Info */}
-        {effectiveMode === 'mag_on' ? (
-          <div className="md-banner info">
-            <span className="md-banner-icon">
-              <InfoIcon size={18} />
-            </span>
-            <div>
-              <strong>Mag-ON k_gap Prerequisite:</strong> Requires zeroed servo offset and a prior{' '}
-              <strong>Mag-OFF</strong> calibration. Spins up to 25.0 mph with the magnet parked OFF
-              (~190 W), then engages the magnet automatically as you coast down from ~18 mph to 4.5
-              mph, compensates for drum heating, saves <strong>k_gap</strong>, and parks the magnet
-              OFF on exit.
+          <div className="md-sd-plan">
+            <div className="md-sd-plan-top">
+              <h3>What happens next</h3>
+              {skipWarmup ? (
+                <span className="md-chip warn">
+                  <WarningIcon size={14} /> Warmup skipped (bench override)
+                </span>
+              ) : (
+                <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                  Magnet is controlled automatically
+                </span>
+              )}
             </div>
-          </div>
-        ) : (
-          <div className="md-banner info">
-            <span className="md-banner-icon">
-              <InfoIcon size={18} />
-            </span>
-            <div>
-              <strong>Mag-OFF Rolling Resistance:</strong> Automatically parks the magnet OFF and
-              measures rolling resistance as the rollers coast from ~22 mph down to 4.5 mph.{' '}
-              {skipWarmup
-                ? 'Bench override enabled — warmup requirement bypassed.'
-                : 'Includes a ~5-minute (~1.25 mi) warmup check before coastdown.'}
-            </div>
-          </div>
-        )}
 
-        {/* 4-Step Progress Indicator */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-            gap: 8,
-          }}
-          aria-label="Spin-down calibration steps"
-        >
-          {steps.map((step) => (
-            <div
-              key={step.key}
-              style={{
-                ...stepPillStyle(step.status),
-                padding: '8px 12px',
-                borderRadius: 'var(--md-sys-shape-corner-small)',
-                fontSize: '0.82rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              {step.status === 'done' && <CheckIcon size={15} />}
-              {step.status === 'error' && <WarningIcon size={15} />}
-              <span>{step.label}</span>
-            </div>
-          ))}
-        </div>
-
-        {/* Live Stage Guidance Banner */}
-        {stage === 'starting' && (
-          <div className="md-banner warn">
-            <span className="md-banner-icon">
-              <InfoIcon size={18} />
-            </span>
-            <div>
-              <strong>Starting calibration…</strong> Waiting for the roller to enter calibration
-              mode…
-            </div>
-          </div>
-        )}
-
-        {stage === 'warmup' && (
-          <div className="md-banner warn">
-            <span className="md-banner-icon">
-              <WarningIcon size={18} />
-            </span>
-            <div>
-              <strong>Warmup in progress:</strong> Pedal steadily at a comfortable pace (~15 mph)
-              until the rollers finish warming up (~5 min / 1.25 mi). Acceleration guidance will
-              start automatically once warm.
-            </div>
-          </div>
-        )}
-
-        {stage === 'accel' && (
-          <div className="md-stack" style={{ gap: 8 }}>
-            <div className="md-banner update">
-              <span className="md-banner-icon">
-                <SpeedIcon size={18} />
-              </span>
-              <div>
-                <strong>Accelerate to {formatSpeedMph(targetSpeedMps)}:</strong> Pedal smoothly up
-                to {formatSpeedMph(targetSpeedMps)}. Wait for the <strong>Coast</strong> prompt
-                before stopping.
+            <div className="md-sd-steps-preview">
+              <div className="md-sd-step-preview-item">
+                <span className="md-sd-step-num">1</span>
+                <div>
+                  <div className="md-sd-step-preview-title">Warm up (~5 min)</div>
+                  <div className="md-sd-step-preview-desc">
+                    Pedal easy around {warmupSpeedLabel} until warm.
+                  </div>
+                </div>
+              </div>
+              <div className="md-sd-step-preview-item">
+                <span className="md-sd-step-num">2</span>
+                <div>
+                  <div className="md-sd-step-preview-title">Speed up to {targetSpeedLabel}</div>
+                  <div className="md-sd-step-preview-desc">
+                    Smooth cadence — wait for the prompt.
+                  </div>
+                </div>
+              </div>
+              <div className="md-sd-step-preview-item">
+                <span className="md-sd-step-num">3</span>
+                <div>
+                  <div className="md-sd-step-preview-title">Coast to a stop</div>
+                  <div className="md-sd-step-preview-desc">
+                    Feet still, no brakes. Saves automatically.
+                  </div>
+                </div>
               </div>
             </div>
-            <div
-              className="md-progress-track"
-              role="progressbar"
-              aria-valuenow={speedPct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Speed progress toward target"
-            >
-              <div className="md-progress-fill" style={{ width: `${speedPct}%` }} />
-            </div>
-          </div>
-        )}
 
-        {stage === 'coast' && (
-          <div className="md-banner update">
-            <span className="md-banner-icon">
-              <SpeedIcon size={18} />
-            </span>
-            <div>
-              <strong>Stop pedaling &amp; coast!</strong>{' '}
-              {effectiveMode === 'mag_on'
-                ? 'The magnet is engaging automatically — keep your feet still and let the rollers coast freely down below '
-                : 'Keep your feet still and let the rollers coast freely down below '}
-              {formatSpeedMph(2.0)}. Do not brake or re-pedal.
-            </div>
-          </div>
-        )}
-
-        {stage === 'passed' && response && (
-          <div
-            className="md-banner"
-            style={{
-              background: 'var(--md-ext-color-success-container)',
-              color: 'var(--md-ext-color-on-success-container)',
-            }}
-          >
-            <span className="md-banner-icon">
-              <CheckIcon size={18} />
-            </span>
-            <div>
-              <strong>
-                {effectiveMode === 'mag_on'
-                  ? 'Magnetic scale (k_gap) calibration passed & saved!'
-                  : 'Rolling resistance calibration passed & saved!'}
-              </strong>{' '}
-              Measured coast time:{' '}
-              <strong>
-                {response.spinDownTimeMs !== undefined
-                  ? `${(response.spinDownTimeMs / 1000).toFixed(2)} s`
-                  : '—'}
-              </strong>
-              {effectiveMode === 'mag_off' && (
-                <>
-                  {' · '}
-                  {refreshingSettings ? (
-                    <span>Refreshing saved F_rr…</span>
-                  ) : fecSettings ? (
-                    <span>
-                      Saved <strong>F_rr = {fecSettings.rr.toFixed(3)} N</strong>
-                    </span>
-                  ) : (
-                    <span>Read settings on Bench tab to view saved F_rr.</span>
-                  )}
-                </>
-              )}
-              {effectiveMode === 'mag_on' && <> · Magnetic calibration saved and magnet parked OFF.</>}
-            </div>
-          </div>
-        )}
-
-        {stage === 'failed' && (
-          <div className="md-banner error" role="alert">
-            <span className="md-banner-icon">
-              <WarningIcon size={18} />
-            </span>
-            <div>
-              <strong>Spin-down calibration failed or was aborted.</strong> Previous calibration
-              values remain unchanged. Common causes: re-pedaling or braking during coastdown,
-              taking too long on a step, out-of-range result, or manual abort.
-            </div>
-          </div>
-        )}
-
-        {/* Live Telemetry & Calibration Metrics */}
-        <div className="md-metrics">
-          <div className="md-metric">
-            <div className="md-metric-label">Live Speed</div>
-            <div className="md-metric-value">
-              {liveSpeedMps !== undefined ? formatSpeedMph(liveSpeedMps) : '—'}
-            </div>
-            <div className="md-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              {!connected
-                ? 'Connect roller to read'
-                : liveSpeedMps === undefined
-                  ? 'Waiting for speed…'
-                  : stage === 'accel'
-                    ? `${speedPct}% of target`
-                    : 'Current roller speed'}
-            </div>
-          </div>
-
-          <div className="md-metric">
-            <div className="md-metric-label">Target Speed</div>
-            <div className="md-metric-value">{formatSpeedMph(targetSpeedMps)}</div>
-            <div className="md-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              {effectiveMode === 'mag_on'
-                ? stage === 'coast'
-                  ? 'Magnet engaged for coast'
-                  : 'Magnet OFF for spin-up (~190 W)'
-                : 'Magnet parked (OFF)'}
-            </div>
-          </div>
-
-          <div className="md-metric">
-            <div className="md-metric-label">Roller Temp</div>
-            <div className="md-metric-value">
-              {ambientTempC !== undefined ? `${ambientTempC.toFixed(1)} °C` : '—'}
-            </div>
-            <div className="md-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              {progress
-                ? `Warmup: ${formatConditionLabel(progress.temperatureCondition)} · Speed: ${formatConditionLabel(progress.speedCondition)}`
-                : 'Measured during calibration'}
-            </div>
-          </div>
-
-          <div className="md-metric">
-            <div className="md-metric-label">
-              {stage === 'passed' && response?.spinDownTimeMs !== undefined
-                ? 'Measured Spin-Down'
-                : 'Target Spin-Down'}
-            </div>
-            <div className="md-metric-value">
-              {stage === 'passed' && response?.spinDownTimeMs !== undefined
-                ? `${(response.spinDownTimeMs / 1000).toFixed(2)} s`
-                : `${(targetSpinDownMs / 1000).toFixed(2)} s`}
-            </div>
-            <div className="md-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              {stage === 'passed' && response?.spinDownTimeMs !== undefined
-                ? `Target ~${(targetSpinDownMs / 1000).toFixed(2)} s`
-                : effectiveMode === 'mag_on'
-                  ? 'Expected coast time (Mag-ON)'
-                  : 'Expected coast time (Mag-OFF)'}
-            </div>
-          </div>
-
-          <div className="md-metric">
-            <div className="md-metric-label">Rolling Resistance (F_rr)</div>
-            <div className="md-metric-value">
-              {fecSettings ? `${fecSettings.rr.toFixed(3)} N` : '—'}
-            </div>
-            <div className="md-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              {refreshingSettings
-                ? 'Refreshing from roller…'
-                : fecSettings
-                  ? 'Saved on roller'
-                  : 'Read settings on Bench tab'}
+            <div className="md-sd-actions">
+              <button
+                type="button"
+                className="md-btn md-btn-filled lg md-btn-primary-full"
+                disabled={!connected || busy}
+                onClick={handleStart}
+              >
+                <PlayIcon size={18} />
+                {selectedMode === 'mag_on'
+                  ? 'Start Magnet Strength Test'
+                  : 'Start Rolling Resistance Test'}
+              </button>
+              <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                {connected
+                  ? 'Screen stays awake during the test.'
+                  : 'Connect a smart roller in Scan & Connect to start.'}
+              </span>
             </div>
           </div>
         </div>
+      )}
 
-        {/* Action Buttons */}
-        <div className="md-row">
-          <button
-            type="button"
-            className="md-btn md-btn-filled"
-            disabled={!connected || busy || isActive}
-            onClick={handleStart}
-          >
-            <PlayIcon size={18} />
-            {selectedMode === 'mag_on'
-              ? 'Start Mag-ON Spin-Down'
-              : 'Start Mag-OFF Spin-Down'}
-          </button>
+      {stage === 'starting' && (
+        <div className="md-stack" style={{ gap: 16 }}>
+          {renderStepper()}
+          <div className="md-sd-hero starting">
+            <div className="md-sd-hero-top">
+              <span className="md-sd-hero-pill">Starting…</span>
+            </div>
+            <div className="md-stack" style={{ gap: 6 }}>
+              <h3 className="md-sd-hero-heading">Preparing roller…</h3>
+              <p className="md-sd-hero-desc">
+                Waiting for the roller to enter calibration mode.
+              </p>
+            </div>
+            {renderCancelButton()}
+          </div>
+        </div>
+      )}
 
-          <button
-            type="button"
-            className="md-btn md-btn-danger"
-            disabled={!connected || busy || !isActive}
-            onClick={() => void onAbort().catch(() => {})}
-          >
-            <StopIcon size={16} />
-            Abort
-          </button>
+      {stage === 'warmup' && (
+        <div className="md-stack" style={{ gap: 16 }}>
+          {renderStepper()}
+          <div className="md-sd-hero warmup">
+            <div className="md-sd-hero-top">
+              <span className="md-sd-hero-pill">
+                <span className="md-pulse-dot" aria-hidden="true" />
+                Step 1 of 3 · Warming up
+              </span>
+              <span style={{ fontSize: '0.78rem', fontWeight: 500 }}>~5 min / 1.25 mi</span>
+            </div>
+            <div className="md-stack" style={{ gap: 6 }}>
+              <h3 className="md-sd-hero-heading">Warm up your tires</h3>
+              <p className="md-sd-hero-desc">
+                Pedal steadily at a comfortable pace (around <strong>{warmupSpeedLabel}</strong>).
+                Acceleration starts automatically once warmup completes.
+              </p>
+            </div>
+            <div className="md-sd-tiles">
+              <div className="md-sd-tile">
+                <div className="md-sd-tile-label">Current speed</div>
+                <div className="md-sd-tile-value">
+                  {liveSpeedMps !== undefined ? formatSpinDownSpeed(liveSpeedMps, speedUnit) : '—'}
+                </div>
+              </div>
+              <div className="md-sd-tile">
+                <div className="md-sd-tile-label">Roller temp</div>
+                <div className="md-sd-tile-value">
+                  {ambientTempC !== undefined ? `${ambientTempC.toFixed(1)} °C` : '—'}
+                </div>
+              </div>
+            </div>
+            {renderCancelButton()}
+          </div>
+        </div>
+      )}
 
-          {isResult && (
+      {stage === 'accel' && (
+        <div className="md-stack" style={{ gap: 16 }}>
+          {renderStepper()}
+          <div className="md-sd-hero accel">
+            <div className="md-sd-hero-top">
+              <span className="md-sd-hero-pill">
+                <SpeedIcon size={14} />
+                Step 2 of 3 · Speed up
+              </span>
+              <span className="tabular" style={{ fontSize: '0.78rem', fontWeight: 600 }}>
+                Target: {targetSpeedLabel}
+              </span>
+            </div>
+
+            <div className="md-sd-accel-row">
+              <div>
+                <div className="md-sd-speed-eyebrow">Live speed</div>
+                <div className="md-sd-speed-big">
+                  {liveSpeedMps !== undefined ? formatSpinDownSpeed(liveSpeedMps, speedUnit) : '—'}
+                </div>
+              </div>
+              <p className="md-sd-hero-desc" style={{ maxWidth: '22rem' }}>
+                Build smoothly up to <strong>{targetSpeedLabel}</strong>. Keep pedaling until the
+                screen switches to <strong>COAST</strong>.
+              </p>
+            </div>
+
+            <div>
+              <div
+                className="md-sd-progress-track"
+                role="progressbar"
+                aria-valuenow={speedPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Speed progress toward target"
+              >
+                <div className="md-sd-progress-fill" style={{ width: `${speedPct}%` }} />
+              </div>
+              <div className="md-sd-progress-meta tabular">
+                <span>{speedPct}% of target</span>
+                <span>Target {targetSpeedLabel}</span>
+              </div>
+            </div>
+
+            {renderCancelButton()}
+          </div>
+        </div>
+      )}
+
+      {stage === 'coast' && (
+        <div className="md-stack" style={{ gap: 16 }}>
+          {renderStepper()}
+          <div className="md-sd-hero coast">
+            <div className="md-sd-hero-top">
+              <span className="md-sd-hero-pill">
+                <span className="md-pulse-dot" aria-hidden="true" />
+                Step 3 of 3 · Measuring
+              </span>
+              <span className="tabular" style={{ fontSize: '0.78rem', fontWeight: 500 }}>
+                Expected ~{(targetSpinDownMs / 1000).toFixed(1)} s
+              </span>
+            </div>
+
+            <div className="md-stack" style={{ gap: 6 }}>
+              <h3 className="md-sd-hero-heading coast">STOP PEDALING &amp; COAST</h3>
+              <p className="md-sd-hero-desc">
+                {isMagOn
+                  ? 'The magnet is engaging automatically — hold your feet still and let the rollers slow down on their own. '
+                  : 'Hold your feet still and let the rollers slow down on their own. '}
+                <strong>Do not brake</strong> or start pedaling again until done.
+              </p>
+            </div>
+
+            <div className="md-sd-tiles cols-3">
+              <div className="md-sd-tile">
+                <div className="md-sd-tile-label">Coasting speed</div>
+                <div className="md-sd-tile-value">
+                  {liveSpeedMps !== undefined ? formatSpinDownSpeed(liveSpeedMps, speedUnit) : '—'}
+                </div>
+              </div>
+              <div className="md-sd-tile">
+                <div className="md-sd-tile-label">Coasting time</div>
+                <div className="md-sd-tile-value">{coastElapsedS.toFixed(1)} s</div>
+              </div>
+              <div className="md-sd-tile span-mobile-2">
+                <div className="md-sd-tile-label">Stopping at</div>
+                <div className="md-sd-tile-value">{stopSpeedLabel}</div>
+              </div>
+            </div>
+
+            {renderCancelButton()}
+          </div>
+        </div>
+      )}
+
+      {stage === 'passed' && response && (
+        <div className="md-stack" style={{ gap: 16 }}>
+          {renderStepper()}
+
+          <div className="md-sd-result-banner passed">
+            <span className="md-sd-result-badge">
+              <CheckIcon size={22} />
+            </span>
+            <div>
+              <h3>
+                {isMagOn
+                  ? 'Magnet strength calibrated & saved'
+                  : 'Rolling resistance calibrated & saved'}
+              </h3>
+              <p>Your roller is updated and ready to ride.</p>
+            </div>
+          </div>
+
+          <div className="md-sd-results-grid">
+            {isMagOn ? (
+              <div className="md-sd-result-card">
+                <div className="md-sd-result-top">
+                  <div>
+                    <div className="md-sd-result-eyebrow">Magnet scale (k_gap)</div>
+                    <div className="md-sd-value-now" style={{ marginTop: 4 }}>
+                      Saved on roller
+                    </div>
+                  </div>
+                  <span className="md-chip">Magnet OFF</span>
+                </div>
+                <div className="md-sd-info-box">
+                  <InfoIcon size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    Before/after <strong>k_gap</strong> isn&apos;t exposed over ANT+ yet
+                    (write-only).
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="md-sd-result-card">
+                <div className="md-sd-result-top">
+                  <div>
+                    <div className="md-sd-result-eyebrow">Rolling resistance (rr)</div>
+                    <div className="md-sd-delta-row">
+                      {refreshingSettings ? (
+                        <span className="md-muted" style={{ fontSize: '0.95rem' }}>
+                          Refreshing…
+                        </span>
+                      ) : rrDelta !== null && previousRr !== null && fecSettings !== null ? (
+                        <>
+                          <span className="md-sd-value-prev">{previousRr.toFixed(2)} N</span>
+                          <span className="md-muted">→</span>
+                          <span className="md-sd-value-now">{fecSettings.rr.toFixed(2)} N</span>
+                        </>
+                      ) : fecSettings ? (
+                        <span className="md-sd-value-now">{fecSettings.rr.toFixed(2)} N</span>
+                      ) : (
+                        <span className="md-muted" style={{ fontSize: '0.9rem' }}>
+                          Read settings on Bench tab to view saved rr.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {!refreshingSettings && rrDelta !== null && (
+                    <span className="md-chip ok tabular">
+                      {formatSigned(rrDelta.delta, 2)} N
+                      {rrDelta.pct !== null ? ` (${formatSigned(rrDelta.pct, 1)}%)` : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div className="md-row" style={{ gap: 8 }}>
+                  {ambientTempC !== undefined && (
+                    <span className="md-chip tabular" style={{ minHeight: 26, fontSize: '0.75rem' }}>
+                      <ThermostatIcon size={13} /> {ambientTempC.toFixed(1)} °C
+                    </span>
+                  )}
+                  <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                    Saved automatically to flash
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="md-sd-result-card">
+              <div className="md-sd-result-top">
+                <div>
+                  <div className="md-sd-result-eyebrow">Coastdown time</div>
+                  <div className="md-sd-delta-row">
+                    <span className="md-sd-value-now">
+                      {gauge ? `${gauge.measuredS.toFixed(2)} s` : '—'}
+                    </span>
+                    <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                      vs. {(targetSpinDownMs / 1000).toFixed(2)} s ref
+                    </span>
+                  </div>
+                </div>
+                {gauge && (
+                  <span className="md-chip tabular">
+                    {formatSigned(gauge.diffS, 2)} s
+                    {gauge.diffPct !== null ? ` (${formatSigned(gauge.diffPct, 1)}%)` : ''}
+                  </span>
+                )}
+              </div>
+
+              {gauge && (
+                <div
+                  className="md-sd-gauge"
+                  aria-label="Measured coastdown time compared to reference"
+                >
+                  <div className="md-sd-gauge-track">
+                    <div className="md-sd-gauge-band" />
+                    <div className="md-sd-gauge-ref" style={{ left: `${gauge.refPct}%` }}>
+                      <span className="md-sd-gauge-ref-label">Ref</span>
+                    </div>
+                    <div
+                      className="md-sd-gauge-dot"
+                      style={{ left: `${gauge.measuredPct}%` }}
+                    />
+                  </div>
+                  <div className="md-sd-gauge-bounds">
+                    <span>{gauge.minS.toFixed(1)} s</span>
+                    <span>{gauge.maxS.toFixed(1)} s</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="md-sd-actions">
+            {!isMagOn ? (
+              <button
+                type="button"
+                className="md-btn md-btn-filled md-btn-primary-full"
+                disabled={busy}
+                onClick={handleNextMagStrength}
+              >
+                Next: Magnet Strength Test
+                <ArrowForwardIcon size={18} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="md-btn md-btn-filled md-btn-primary-full"
+                disabled={busy}
+                onClick={onClearResult}
+              >
+                <CheckIcon size={18} />
+                Done
+              </button>
+            )}
             <button
               type="button"
-              className="md-btn md-btn-tonal"
+              className="md-btn md-btn-outlined"
               disabled={busy}
               onClick={onClearResult}
             >
               <ReplayIcon size={16} />
-              Clear Result
+              Run again
             </button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
+
+      {stage === 'failed' && (
+        <div className="md-stack" style={{ gap: 16 }}>
+          {renderStepper()}
+
+          <div className="md-sd-result-banner failed" role="alert">
+            <span className="md-sd-result-badge">
+              <WarningIcon size={20} />
+            </span>
+            <div>
+              <h3>Test didn&apos;t finish</h3>
+              <p>
+                {fecSettings
+                  ? `Nothing was overwritten — your previous calibration (${fecSettings.rr.toFixed(2)} N) is still saved.`
+                  : 'Nothing was overwritten — your previous calibration values are still saved.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="md-sd-tips">
+            <h4>Quick tips before retrying</h4>
+            <ul>
+              <li>
+                Keep pedaling until the screen switches to{' '}
+                <strong>STOP PEDALING &amp; COAST</strong>.
+              </li>
+              <li>During coastdown, keep your feet still and don&apos;t touch the brakes.</li>
+              <li>Keep your device awake and within a few feet of the roller.</li>
+            </ul>
+          </div>
+
+          <div className="md-sd-actions">
+            <button
+              type="button"
+              className="md-btn md-btn-filled md-btn-primary-full"
+              disabled={busy}
+              onClick={onClearResult}
+            >
+              <ReplayIcon size={18} />
+              Try again
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

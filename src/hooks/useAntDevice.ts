@@ -304,6 +304,7 @@ export function useAntDevice() {
   const [spinDownProgress, setSpinDownProgress] = useState<FecCalibrationProgress | null>(null);
   const [spinDownResponse, setSpinDownResponse] = useState<FecCalibrationResponse | null>(null);
   const [spinDownRefreshingSettings, setSpinDownRefreshingSettings] = useState(false);
+  const [spinDownPreviousRr, setSpinDownPreviousRr] = useState<number | null>(null);
   const [packetLogs, setPacketLogs] = useState<PacketLogEntry[]>([]);
   const [logPaused, setLogPaused] = useState(false);
 
@@ -320,6 +321,7 @@ export function useAntDevice() {
   const spinDownProgressRef = useRef<FecCalibrationProgress | null>(null);
   const spinDownResponseRef = useRef<FecCalibrationResponse | null>(null);
   const spinDownRespHandledRef = useRef(false);
+  const spinDownPreviousRrRef = useRef<number | null>(null);
   const spinDownRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spinDownRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -493,6 +495,8 @@ export function useAntDevice() {
     spinDownResponseRef.current = null;
     setSpinDownResponse(null);
     spinDownRespHandledRef.current = false;
+    spinDownPreviousRrRef.current = null;
+    setSpinDownPreviousRr(null);
     setSpinDownRefreshingSettings(false);
   }, [clearSpinDownRefreshTimers]);
 
@@ -644,12 +648,19 @@ export function useAntDevice() {
           setSpinDownResponse(null);
           spinDownModeRef.current = null;
           spinDownRespHandledRef.current = false;
+          spinDownPreviousRrRef.current = null;
+          setSpinDownPreviousRr(null);
           setSpinDownRefreshingSettings(false);
         }
         if (decoded.spinDownPending && spinDownModeRef.current === null) {
           const inferred = inferSpinDownModeFromProgress(decoded);
           spinDownModeRef.current = inferred;
           setSpinDownMode(inferred);
+          if (inferred === 'mag_off' && spinDownPreviousRrRef.current === null) {
+            const prevRr = fecSettingsRef.current?.rr ?? null;
+            spinDownPreviousRrRef.current = prevRr;
+            setSpinDownPreviousRr(prevRr);
+          }
         }
         spinDownProgressRef.current = decoded;
         setSpinDownProgress(decoded);
@@ -1310,6 +1321,9 @@ export function useAntDevice() {
       spinDownResponseRef.current = null;
       setSpinDownResponse(null);
       spinDownRespHandledRef.current = false;
+      const prevRr = fecSettingsRef.current?.rr ?? null;
+      spinDownPreviousRrRef.current = prevRr;
+      setSpinDownPreviousRr(prevRr);
       setSpinDownRefreshingSettings(false);
       spinDownRequestedRef.current = true;
       setSpinDownRequested(true);
@@ -1323,6 +1337,8 @@ export function useAntDevice() {
         setSpinDownRequested(false);
         spinDownModeRef.current = null;
         setSpinDownMode(null);
+        spinDownPreviousRrRef.current = null;
+        setSpinDownPreviousRr(null);
         throw err;
       }
     },
@@ -1340,6 +1356,8 @@ export function useAntDevice() {
       spinDownResponseRef.current = null;
       setSpinDownResponse(null);
       spinDownRespHandledRef.current = false;
+      spinDownPreviousRrRef.current = null;
+      setSpinDownPreviousRr(null);
       setSpinDownRefreshingSettings(false);
       spinDownRequestedRef.current = true;
       setSpinDownRequested(true);
@@ -1370,6 +1388,8 @@ export function useAntDevice() {
     if (spinDownProgressRef.current === null) {
       spinDownModeRef.current = null;
       setSpinDownMode(null);
+      spinDownPreviousRrRef.current = null;
+      setSpinDownPreviousRr(null);
     }
     recorderRef.current.recordMarker('spindown_abort');
   }, [sendPayload]);
@@ -1730,6 +1750,7 @@ export function useAntDevice() {
     spinDownProgress,
     spinDownResponse,
     spinDownRefreshingSettings,
+    spinDownPreviousRr,
     packetLogs,
     logPaused,
     setLogPaused,
