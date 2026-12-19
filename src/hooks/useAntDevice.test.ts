@@ -143,7 +143,7 @@ describe('Spin-down calibration hook helpers', () => {
       0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x58, 0x16,
     ]);
     const magOnProg = decodeFecCalibrationProgress([
-      0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x38, 0x09,
+      0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x26, 0x07,
     ]);
 
     expect(shouldRefreshSettingsAfterSpinDown(pass, 'mag_off', magOffProg)).toBe(true);
@@ -154,11 +154,13 @@ describe('Spin-down calibration hook helpers', () => {
   });
 
   it('infers Mag-ON vs Mag-OFF mode from Page 0x02 targetSpinDownTimeMs (< 4000 ms => mag_on)', () => {
-    const magOn = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x38, 0x09]); // 2360 ms
+    const magOnV211 = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x26, 0x07]); // 1830 ms (v2.1.1)
+    const magOnV210 = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x38, 0x09]); // 2360 ms (v2.1.0)
     const magOff = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x58, 0x16]); // 5720 ms
     const unknown = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0xff, 0xff]); // undefined
 
-    expect(inferSpinDownModeFromProgress(magOn)).toBe('mag_on');
+    expect(inferSpinDownModeFromProgress(magOnV211)).toBe('mag_on');
+    expect(inferSpinDownModeFromProgress(magOnV210)).toBe('mag_on');
     expect(inferSpinDownModeFromProgress(magOff)).toBe('mag_off');
     expect(inferSpinDownModeFromProgress(unknown)).toBe('mag_off');
   });

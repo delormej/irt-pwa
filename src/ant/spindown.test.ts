@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_MAG_OFF_TARGET_MS,
+  DEFAULT_MAG_ON_TARGET_MS,
+} from '../components/SpinDownCalibrationCard';
 import { decodeAntPacketForLog } from './antRecorder';
 import {
   AntPage,
@@ -109,17 +113,20 @@ describe('FE-C Page 0x02 Calibration In Progress decoder', () => {
     });
   });
 
-  it('decodes Mag-ON WARMUP, ACCEL, and COAST vectors (2360 ms target spin-down)', () => {
-    const warmup = decodeFecCalibrationProgress([0x02, 0x80, 0x10, 0x5a, 0xac, 0x2b, 0x38, 0x09]);
-    expect(warmup.targetSpinDownTimeMs).toBe(2360);
+  it('decodes Mag-ON WARMUP, ACCEL, and COAST vectors (1830 ms target spin-down, v2.1.1)', () => {
+    expect(DEFAULT_MAG_OFF_TARGET_MS).toBe(5720);
+    expect(DEFAULT_MAG_ON_TARGET_MS).toBe(1830);
+
+    const warmup = decodeFecCalibrationProgress([0x02, 0x80, 0x10, 0x5a, 0xac, 0x2b, 0x26, 0x07]);
+    expect(warmup.targetSpinDownTimeMs).toBe(1830);
     expect(warmup.temperatureCondition).toBe('too_low');
 
-    const accel = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x38, 0x09]);
-    expect(accel.targetSpinDownTimeMs).toBe(2360);
+    const accel = decodeFecCalibrationProgress([0x02, 0x80, 0x60, 0x5a, 0xac, 0x2b, 0x26, 0x07]);
+    expect(accel.targetSpinDownTimeMs).toBe(1830);
     expect(accel.speedCondition).toBe('too_low');
 
-    const coast = decodeFecCalibrationProgress([0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x38, 0x09]);
-    expect(coast.targetSpinDownTimeMs).toBe(2360);
+    const coast = decodeFecCalibrationProgress([0x02, 0x80, 0xa0, 0x5a, 0xac, 0x2b, 0x26, 0x07]);
+    expect(coast.targetSpinDownTimeMs).toBe(1830);
     expect(coast.temperatureCondition).toBe('ok');
     expect(coast.speedCondition).toBe('ok');
   });
@@ -169,13 +176,13 @@ describe('FE-C Page 0x01 Calibration Response decoder & temperature bounds', () 
   });
 
   it('decodes invalid 0xFF temp and valid non-0xFFFF zeroOffset', () => {
-    const res = decodeFecCalibrationResponse([0x01, 0xc0, 0xff, 0xff, 0x34, 0x12, 0x38, 0x09]);
+    const res = decodeFecCalibrationResponse([0x01, 0xc0, 0xff, 0xff, 0x34, 0x12, 0x26, 0x07]);
     expect(res).toEqual({
       zeroOffsetSuccess: true,
       spinDownSuccess: true,
       temperatureC: undefined,
       zeroOffset: 0x1234,
-      spinDownTimeMs: 2360,
+      spinDownTimeMs: 1830,
     });
   });
 

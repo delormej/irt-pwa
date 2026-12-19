@@ -36,8 +36,8 @@ interface SpinDownCalibrationCardProps {
 }
 
 const DEFAULT_TARGET_SPEED_MPS = 11.18;
-const DEFAULT_MAG_OFF_TARGET_MS = 5720;
-const DEFAULT_MAG_ON_TARGET_MS = 2360;
+export const DEFAULT_MAG_OFF_TARGET_MS = 5720;
+export const DEFAULT_MAG_ON_TARGET_MS = 1830;
 
 type StepStatus = 'pending' | 'active' | 'done' | 'error';
 
@@ -244,9 +244,10 @@ export function SpinDownCalibrationCard({
             </span>
             <div>
               <strong>Mag-ON k_gap Prerequisite:</strong> Requires zeroed servo offset and a prior{' '}
-              <strong>Mag-OFF</strong> calibration. Automatically holds the magnet at a reference
-              position during coastdown, compensates for drum heating, saves <strong>k_gap</strong>,
-              and parks the magnet OFF on exit.
+              <strong>Mag-OFF</strong> calibration. Spins up to 25.0 mph with the magnet parked OFF
+              (~190 W), then engages the magnet automatically as you coast down from ~18 mph to 4.5
+              mph, compensates for drum heating, saves <strong>k_gap</strong>, and parks the magnet
+              OFF on exit.
             </div>
           </div>
         ) : (
@@ -350,8 +351,11 @@ export function SpinDownCalibrationCard({
               <SpeedIcon size={18} />
             </span>
             <div>
-              <strong>Stop pedaling &amp; coast!</strong> Keep your feet still and let the rollers
-              coast freely down below {formatSpeedMph(2.0)}. Do not brake or re-pedal.
+              <strong>Stop pedaling &amp; coast!</strong>{' '}
+              {effectiveMode === 'mag_on'
+                ? 'The magnet is engaging automatically — keep your feet still and let the rollers coast freely down below '
+                : 'Keep your feet still and let the rollers coast freely down below '}
+              {formatSpeedMph(2.0)}. Do not brake or re-pedal.
             </div>
           </div>
         )}
@@ -433,7 +437,11 @@ export function SpinDownCalibrationCard({
             <div className="md-metric-label">Target Speed</div>
             <div className="md-metric-value">{formatSpeedMph(targetSpeedMps)}</div>
             <div className="md-muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              {effectiveMode === 'mag_on' ? 'Magnet engaged (Mag-ON)' : 'Magnet parked (OFF)'}
+              {effectiveMode === 'mag_on'
+                ? stage === 'coast'
+                  ? 'Magnet engaged for coast'
+                  : 'Magnet OFF for spin-up (~190 W)'
+                : 'Magnet parked (OFF)'}
             </div>
           </div>
 
