@@ -10,6 +10,8 @@ import {
   createInitialWarmupTrackerState,
   evaluateConnectionState,
   inferSpinDownModeFromProgress,
+  mergeBikePowerTelemetry,
+  resolveAutoConnectPowerMeterId,
   shouldRefreshSettingsAfterSpinDown,
 } from './useAntDevice';
 import {
@@ -245,5 +247,119 @@ describe('advanceWarmupTracker', () => {
     expect(s.warmupTicks).toBe(0);
   });
 });
+
+describe('mergeBikePowerTelemetry', () => {
+  it('preserves valid cadence when an interleaved Bike Power page omits cadence', () => {
+    const first = mergeBikePowerTelemetry(
+      null,
+      { page: 0x10, eventCount: 1, instantPowerW: 142, cadenceRpm: 88 },
+      null,
+    );
+    expect(first.telemetry.cadenceRpm).toBe(88);
+    expect(first.cadenceSourcePage).toBe(0x10);
+
+    // Wheel Torque (0x11) often carries 0xFF invalid cadence (undefined) and no instantPowerW
+    const second = mergeBikePowerTelemetry(
+      first.telemetry,
+      { page: 0x11, eventCount: 2, wheelTicks: 10, cadenceRpm: undefined },
+      first.cadenceSourcePage,
+    );
+    expect(second.telemetry.cadenceRpm).toBe(88);
+    expect(second.telemetry.instantPowerW).toBe(142);
+    expect(second.cadenceSourcePage).toBe(0x10);
+  });
+
+  it('clears cadence when the cadence source page itself reports invalid (undefined) and updates on 0 rpm', () => {
+    const withCadence = mergeBikePowerTelemetry(
+      null,
+      { page: 0x12, eventCount: 1, crankTicks: 4, cadenceRpm: 92 },
+      null,
+    );
+    const coasting = mergeBikePowerTelemetry(
+      withCadence.telemetry,
+      { page: 0x10, eventCount: 2, instantPowerW: 0, cadenceRpm: 0 },
+      withCadence.cadenceSourcePage,
+    );
+    expect(coasting.telemetry.cadenceRpm).toBe(0);
+    expect(coasting.cadenceSourcePage).toBe(0x10);
+
+    const cleared = mergeBikePowerTelemetry(
+      coasting.telemetry,
+      { page: 0x10, eventCount: 3, instantPowerW: 0, cadenceRpm: undefined },
+      coasting.cadenceSourcePage,
+    );
+    expect(cleared.telemetry.cadenceRpm).toBeUndefined();
+    expect(cleared.cadenceSourcePage).toBeNull();
+  });
+});
+
+describe('resolveAutoConnectPowerMeterId', () => {
+  const baseAdjust = {
+    powerMeterId: 40894,
+    adjustSeconds: 3,
+    averageSeconds: 3,
+    servoSmoothingSteps: 4,
+    minAdjustSpeedMps: 45,
+  };
+
+  it('auto-connects a specific paired PM ID once per roller session', () => {
+    expect(
+      resolveAutoConnectPowerMeterId({
+        fecPowerAdjust: baseAdjust,
+        powerMeterConnectedOnRoller: false,
+        hasAppPowerMeter: false,
+        alreadyAttempted: false,
+      }),
+    ).toBe(40894);
+
+    expect(
+      resolveAutoConnectPowerMeterId({
+        fecPowerAdjust: baseAdjust,
+        powerMeterConnectedOnRoller: true,
+        hasAppPowerMeter: true,
+        alreadyAttempted: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAutoConnectPowerMeterId({
+        fecPowerAdjust: baseAdjust,
+        powerMeterConnectedOnRoller: true,
+        hasAppPowerMeter: false,
+        alreadyAttempted: true,
+      }),
+    ).toBeNull();
+  });
+
+  it('auto-connects wildcard (0) only when the roller reports a PM is connected, and ignores 0xFFFF', () => {
+    expect(
+      resolveAutoConnectPowerMeterId({
+        fecPowerAdjust: { ...baseAdjust, powerMeterId: 0 },
+        powerMeterConnectedOnRoller: false,
+        hasAppPowerMeter: false,
+        alreadyAttempted: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAutoConnectPowerMeterId({
+        fecPowerAdjust: { ...baseAdjust, powerMeterId: 0 },
+        powerMeterConnectedOnRoller: true,
+        hasAppPowerMeter: false,
+        alreadyAttempted: false,
+      }),
+    ).toBe(0);
+
+    expect(
+      resolveAutoConnectPowerMeterId({
+        fecPowerAdjust: { ...baseAdjust, powerMeterId: 0xffff },
+        powerMeterConnectedOnRoller: true,
+        hasAppPowerMeter: false,
+        alreadyAttempted: false,
+      }),
+    ).toBeNull();
+  });
+});
+
 
 

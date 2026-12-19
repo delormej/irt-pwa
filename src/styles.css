@@ -312,6 +312,14 @@ a:hover {
   background: var(--md-sys-color-error);
 }
 
+.md-status-dot.tertiary {
+  background: var(--md-sys-color-tertiary);
+}
+
+.md-status-dot.neutral {
+  background: var(--md-sys-color-outline);
+}
+
 /* Main Content Area */
 .md-main-wrap {
   flex: 1;
@@ -335,39 +343,42 @@ a:hover {
   }
 }
 
-/* Top App Bar (M3 Small Top App Bar — 64px) */
+/* Top App Bar (M3 Small Top App Bar — compact single row on mobile) */
 .md-top-app-bar {
   position: sticky;
   top: 0;
   z-index: 20;
-  min-height: var(--md-top-app-bar-height);
-  padding: 10px 16px;
+  min-height: 52px;
+  padding: 6px 12px;
   background: var(--md-sys-color-surface-container-low);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 @media (min-width: 600px) {
   .md-top-app-bar {
+    min-height: var(--md-top-app-bar-height);
     padding: 10px 24px;
     background: var(--md-sys-color-surface);
+    gap: 12px;
   }
 }
 
 .md-top-bar-leading {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .md-top-bar-title {
   margin: 0;
-  font-size: 1.375rem;
-  font-weight: 400;
+  font-size: 1.125rem;
+  font-weight: 500;
   line-height: 1.25;
   color: var(--md-sys-color-on-surface);
   letter-spacing: 0;
@@ -376,8 +387,23 @@ a:hover {
   text-overflow: ellipsis;
 }
 
+@media (min-width: 600px) {
+  .md-top-bar-leading {
+    gap: 12px;
+  }
+
+  .md-top-bar-title {
+    font-size: 1.375rem;
+    font-weight: 400;
+  }
+}
+
 .md-mobile-brand {
   display: inline-flex;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  flex-shrink: 0;
 }
 
 .md-icon-btn.md-nav-toggle-btn {
@@ -410,19 +436,197 @@ a:hover {
 
 .md-top-bar-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+@media (min-width: 600px) {
+  .md-top-bar-actions {
+    gap: 8px;
+  }
 }
 
 .md-top-bar-actions .md-mobile-only-btn {
   display: inline-flex;
+  width: 36px;
+  height: 36px;
+}
+
+.md-top-bar-actions .md-desktop-only-btn {
+  display: none;
 }
 
 @media (min-width: 600px) {
   .md-top-bar-actions .md-mobile-only-btn {
     display: none;
   }
+
+  .md-top-bar-actions .md-desktop-only-btn {
+    display: inline-flex;
+  }
+}
+
+/* Unified clickable connection status pill in Top App Bar */
+.md-conn-pill {
+  appearance: none;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  height: 32px;
+  padding: 0 6px 0 9px;
+  border-radius: var(--md-sys-shape-corner-full);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: var(--md-ref-typeface-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard),
+    border-color var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard);
+}
+
+.md-conn-pill:hover {
+  filter: brightness(0.97);
+}
+
+.md-conn-pill:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.md-conn-pill.ok {
+  background: var(--md-ext-color-success-container);
+  color: var(--md-ext-color-on-success-container);
+  border-color: color-mix(in srgb, var(--md-ext-color-success) 28%, transparent);
+}
+
+.md-conn-pill.warn {
+  background: var(--md-ext-color-warning-container);
+  color: var(--md-ext-color-on-warning-container);
+  border-color: color-mix(in srgb, var(--md-ext-color-warning) 30%, transparent);
+}
+
+.md-conn-pill.danger {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  border-color: color-mix(in srgb, var(--md-sys-color-error) 30%, transparent);
+}
+
+.md-conn-pill.tertiary {
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+  border-color: color-mix(in srgb, var(--md-sys-color-tertiary) 30%, transparent);
+}
+
+.md-conn-pill.expanded {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 35%, transparent);
+}
+
+.md-conn-pill-link {
+  color: inherit;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.md-conn-pill-extra {
+  display: none;
+}
+
+@media (min-width: 600px) {
+  .md-conn-pill {
+    height: 34px;
+    padding: 0 10px 0 12px;
+    gap: 6px;
+    font-size: 0.8rem;
+  }
+
+  .md-conn-pill-extra {
+    display: inline;
+  }
+}
+
+/* Compact Record ANT Log button: dot icon on mobile, full pill on tablet/desktop */
+.md-rec-btn {
+  appearance: none;
+  border: 0;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: var(--md-sys-shape-corner-full);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.md-rec-btn:hover {
+  filter: brightness(0.96);
+}
+
+.md-rec-btn.recording {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-family: var(--md-ref-typeface-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.md-rec-label {
+  display: none;
+}
+
+@media (min-width: 600px) {
+  .md-rec-btn {
+    height: 34px;
+    padding: 0 12px;
+  }
+
+  .md-rec-label {
+    display: inline;
+  }
+}
+
+.md-boot-chip-mobile-compact {
+  display: none;
+}
+
+@media (min-width: 600px) {
+  .md-boot-chip-mobile-compact {
+    display: inline;
+  }
+}
+
+/* Compact Screen Awake badge & single-line Ride header controls */
+.md-wake-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-ext-color-success-container);
+  color: var(--md-ext-color-on-success-container);
+  flex-shrink: 0;
+}
+
+.md-ride-header-controls {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
 }
 
 /* Page Container */

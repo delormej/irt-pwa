@@ -242,6 +242,64 @@ export function buildRollerPowerMeterPairingOpts(
   };
 }
 
+/**
+ * Merge an incoming ANT+ Bike Power packet (0x10/0x11/0x12) without letting an
+ * interleaved page that omits cadence (0xFF -> undefined) clobber a valid cadence
+ * value received from another Bike Power page.
+ */
+export function mergeBikePowerTelemetry(
+  prev: BikePowerTelemetry | null,
+  next: BikePowerTelemetry,
+  prevCadenceSourcePage: number | null,
+): { telemetry: BikePowerTelemetry; cadenceSourcePage: number | null } {
+  const merged: BikePowerTelemetry = {
+    ...(prev ?? {}),
+    ...next,
+  };
+  let cadenceSourcePage = prevCadenceSourcePage;
+
+  if (next.cadenceRpm !== undefined) {
+    cadenceSourcePage = next.page;
+  } else if (
+    prev &&
+    prev.cadenceRpm !== undefined &&
+    prevCadenceSourcePage !== null &&
+    prevCadenceSourcePage !== next.page
+  ) {
+    merged.cadenceRpm = prev.cadenceRpm;
+  } else {
+    cadenceSourcePage = null;
+  }
+
+  return { telemetry: merged, cadenceSourcePage };
+}
+
+/**
+ * Determine which Bike Power meter ANT+ ID (if any) the app should auto-connect on
+ * Channel 1 once the roller reports Page 0xF3 pairing settings.
+ * - Specific paired ID (1..65534): always auto-connect once per roller session.
+ * - Auto-pair (0): auto-connect wildcard only when the roller reports a PM is connected.
+ * - Disabled (0xFFFF): never auto-connect.
+ */
+export function resolveAutoConnectPowerMeterId(params: {
+  fecPowerAdjust: FecPowerAdjustSettings | null;
+  powerMeterConnectedOnRoller: boolean;
+  hasAppPowerMeter: boolean;
+  alreadyAttempted: boolean;
+}): number | null {
+  if (params.hasAppPowerMeter || params.alreadyAttempted || !params.fecPowerAdjust) {
+    return null;
+  }
+  const id = params.fecPowerAdjust.powerMeterId;
+  if (id > 0 && id < 0xffff) {
+    return id;
+  }
+  if (id === 0 && params.powerMeterConnectedOnRoller) {
+    return 0;
+  }
+  return null;
+}
+
 export const DEVICE_RX_TIMEOUT_MS = 8_000; // ~32 missed 4 Hz ANT+ broadcast packets
 
 export function evaluateConnectionState(params: {
@@ -346,8 +404,12 @@ export function useAntDevice() {
   const pmLastRxMsRef = useRef<number | null>(null);
   const pmChannelClosedRef = useRef(false);
   const pmConnectionStateRef = useRef<DeviceConnectionState>('disconnected');
+  const pmLatestTelemetryRef = useRef<BikePowerTelemetry | null>(null);
+  const pmCadenceSourcePageRef = useRef<number | null>(null);
+  const pmAutoConnectAttemptedRef = useRef(false);
   const autoReadCalDoneRef = useRef(false);
   const readingCalRef = useRef(false);
+  const pairingRef = useRef(false);
   const [productInfo, setProductInfo] = useState<ProductInfo | null>(null);
   const [manufacturerInfo, setManufacturerInfo] = useState<ManufacturerInfo | null>(null);
   const [batteryStatus, setBatteryStatus] = useState<BatteryStatus | null>(null);
@@ -622,11 +684,15 @@ export function useAntDevice() {
 
     if (now - lastSampleMsRef.current >= 1000) {
       lastSampleMsRef.current = now;
+      const pmCadence =
+        pmConnectionStateRef.current === 'connected'
+          ? pmLatestTelemetryRef.current?.cadenceRpm
+          : undefined;
       const sample: RideSample = {
         timestampMs: now,
         powerW,
         speedMph: (t.speedMps ?? 0) * MPS_TO_MPH,
-        cadenceRpm: t.cadenceRpm ?? null,
+        cadenceRpm: pmCadence ?? t.cadenceRpm ?? null,
         servoPos: ex?.servoPosition ?? null,
         target: ex?.target ?? null,
       };
@@ -673,16 +739,28 @@ export function useAntDevice() {
           pmLastRxMsRef.current = Date.now();
           pmChannelClosedRef.current = false;
           if (pmConnectionStateRef.current !== 'connected') {
+            const wasLost = pmConnectionStateRef.current === 'lost';
             pmConnectionStateRef.current = 'connected';
             setPowerMeterConnectionState('connected');
+            setStatusMessage((prev) =>
+              wasLost
+                ? `Reconnected to Power Meter ${powerMeterDeviceRef.current?.deviceId || 'wildcard'}.`
+                : /^searching for power meter/i.test(prev)
+                  ? ''
+                  : prev,
+            );
           }
         }
         const bp = decodeBikePowerData(data);
         if (bp) {
-          setPowerMeterTelemetry((prev) => ({
-            ...(prev ?? {}),
-            ...bp,
-          }));
+          const merged = mergeBikePowerTelemetry(
+            pmLatestTelemetryRef.current,
+            bp,
+            pmCadenceSourcePageRef.current,
+          );
+          pmLatestTelemetryRef.current = merged.telemetry;
+          pmCadenceSourcePageRef.current = merged.cadenceSourcePage;
+          setPowerMeterTelemetry(merged.telemetry);
         }
         return;
       }
@@ -700,6 +778,8 @@ export function useAntDevice() {
         setDeviceConnectionState('connected');
         if (wasLost) {
           setStatusMessage(`Reconnected to device ${dev.deviceId || 'wildcard'}.`);
+        } else {
+          setStatusMessage((prev) => (/^searching for fe-c roller/i.test(prev) ? '' : prev));
         }
       }
 
@@ -996,6 +1076,7 @@ export function useAntDevice() {
       lastRxMsRef.current = null;
       channelClosedRef.current = false;
       autoReadCalDoneRef.current = false;
+      pmAutoConnectAttemptedRef.current = false;
       deviceConnectionStateRef.current = 'disconnected';
       setDeviceConnectionState('disconnected');
       powerMeterDeviceRef.current = null;
@@ -1005,6 +1086,8 @@ export function useAntDevice() {
       pmChannelClosedRef.current = false;
       pmConnectionStateRef.current = 'disconnected';
       setPowerMeterConnectionState('disconnected');
+      pmLatestTelemetryRef.current = null;
+      pmCadenceSourcePageRef.current = null;
       setPowerMeterTelemetry(null);
       clearRollerData();
       setStatusMessage('USB stick disconnected.');
@@ -1065,6 +1148,7 @@ export function useAntDevice() {
         lastRxMsRef.current = null;
         channelClosedRef.current = false;
         autoReadCalDoneRef.current = false;
+        pmAutoConnectAttemptedRef.current = false;
         deviceConnectionStateRef.current = 'disconnected';
         setDeviceConnectionState('disconnected');
         powerMeterDeviceRef.current = null;
@@ -1074,6 +1158,8 @@ export function useAntDevice() {
         pmChannelClosedRef.current = false;
         pmConnectionStateRef.current = 'disconnected';
         setPowerMeterConnectionState('disconnected');
+        pmLatestTelemetryRef.current = null;
+        pmCadenceSourcePageRef.current = null;
         setPowerMeterTelemetry(null);
         clearRollerData();
         setStatusMessage(`USB stick disconnected${reason ? `: ${reason}` : ''}`);
@@ -1116,6 +1202,7 @@ export function useAntDevice() {
       lastRxMsRef.current = null;
       channelClosedRef.current = false;
       autoReadCalDoneRef.current = false;
+      pmAutoConnectAttemptedRef.current = false;
       deviceConnectionStateRef.current = 'disconnected';
       setDeviceConnectionState('disconnected');
       powerMeterDeviceRef.current = null;
@@ -1125,6 +1212,8 @@ export function useAntDevice() {
       pmChannelClosedRef.current = false;
       pmConnectionStateRef.current = 'disconnected';
       setPowerMeterConnectionState('disconnected');
+      pmLatestTelemetryRef.current = null;
+      pmCadenceSourcePageRef.current = null;
       setPowerMeterTelemetry(null);
       clearRollerData();
       setStatusMessage('Disconnected.');
@@ -1145,6 +1234,7 @@ export function useAntDevice() {
       lastRxMsRef.current = null;
       channelClosedRef.current = false;
       autoReadCalDoneRef.current = false;
+      pmAutoConnectAttemptedRef.current = false;
       deviceConnectionStateRef.current = 'disconnected';
       setDeviceConnectionState('disconnected');
       powerMeterDeviceRef.current = null;
@@ -1154,6 +1244,8 @@ export function useAntDevice() {
       pmChannelClosedRef.current = false;
       pmConnectionStateRef.current = 'disconnected';
       setPowerMeterConnectionState('disconnected');
+      pmLatestTelemetryRef.current = null;
+      pmCadenceSourcePageRef.current = null;
       setPowerMeterTelemetry(null);
       clearRollerData();
       setDiscovered([]);
@@ -1187,6 +1279,7 @@ export function useAntDevice() {
       lastRxMsRef.current = null;
       channelClosedRef.current = false;
       autoReadCalDoneRef.current = false;
+      pmAutoConnectAttemptedRef.current = false;
       deviceConnectionStateRef.current = 'disconnected';
       setDeviceConnectionState('disconnected');
       await stick.closeChannel(ANT_CHANNEL_TRAINER);
@@ -1235,6 +1328,7 @@ export function useAntDevice() {
         lastRxMsRef.current = null;
         channelClosedRef.current = false;
         autoReadCalDoneRef.current = false;
+        pmAutoConnectAttemptedRef.current = false;
         await stick.openChannel(deviceId, DeviceType.FEC, ChannelPeriod.FEC, ANT_CHANNEL_TRAINER);
         const dev: ActiveDevice = { deviceId, deviceType: DeviceType.FEC };
         activeDeviceRef.current = dev;
@@ -1269,6 +1363,9 @@ export function useAntDevice() {
         pmConnectedAtMsRef.current = null;
         pmLastRxMsRef.current = null;
         pmChannelClosedRef.current = false;
+        pmAutoConnectAttemptedRef.current = true;
+        pmLatestTelemetryRef.current = null;
+        pmCadenceSourcePageRef.current = null;
         setPowerMeterTelemetry(null);
 
         await stick.openChannel(
@@ -1305,10 +1402,13 @@ export function useAntDevice() {
       pmConnectedAtMsRef.current = null;
       pmLastRxMsRef.current = null;
       pmChannelClosedRef.current = false;
+      pmAutoConnectAttemptedRef.current = true;
       pmConnectionStateRef.current = 'disconnected';
       await stick.closeChannel(ANT_CHANNEL_POWER_METER);
       setPowerMeterDevice(null);
       setPowerMeterConnectionState('disconnected');
+      pmLatestTelemetryRef.current = null;
+      pmCadenceSourcePageRef.current = null;
       setPowerMeterTelemetry(null);
       recorderRef.current.recordMeta(getSessionMetadata());
       setStatusMessage('Disconnected from Power Meter.');
@@ -1511,23 +1611,84 @@ export function useAntDevice() {
     }
   }, []);
 
-  // Automatically read firmware info & calibration once a connected roller begins broadcasting
+  // Automatically read firmware info & calibration once a connected roller begins broadcasting;
+  // on reconnect, quietly retry Page 0xF3 if it was missed earlier.
   useEffect(() => {
-    if (!activeDevice || deviceConnectionState !== 'connected' || autoReadCalDoneRef.current) {
+    if (!activeDevice || deviceConnectionState !== 'connected') {
       return;
     }
-    const timer = setTimeout(() => {
-      if (
-        !autoReadCalDoneRef.current &&
-        activeDeviceRef.current &&
-        deviceConnectionStateRef.current === 'connected'
-      ) {
-        autoReadCalDoneRef.current = true;
-        void readAllCalibration();
-      }
-    }, 250);
-    return () => clearTimeout(timer);
+    if (!autoReadCalDoneRef.current) {
+      const timer = setTimeout(() => {
+        if (
+          !autoReadCalDoneRef.current &&
+          activeDeviceRef.current &&
+          deviceConnectionStateRef.current === 'connected'
+        ) {
+          autoReadCalDoneRef.current = true;
+          void readAllCalibration();
+        }
+      }, 250);
+      return () => clearTimeout(timer);
+    }
+    if (!fecPowerAdjustRef.current) {
+      const timer = setTimeout(() => {
+        const stick = stickRef.current;
+        if (
+          !fecPowerAdjustRef.current &&
+          !readingCalRef.current &&
+          !pairingRef.current &&
+          !spinDownRequestedRef.current &&
+          !spinDownProgressRef.current?.spinDownPending &&
+          activeDeviceRef.current &&
+          deviceConnectionStateRef.current === 'connected' &&
+          stick?.isConnected
+        ) {
+          void stick
+            .sendAcknowledged(
+              encodeRequestDataPage(AntPage.IRT_POWER_ADJUST),
+              2,
+              'Req 0xF3 on reconnect',
+            )
+            .catch(() => {});
+        }
+      }, 400);
+      return () => clearTimeout(timer);
+    }
   }, [activeDevice, deviceConnectionState, readAllCalibration]);
+
+  // Automatically connect the roller's paired power meter to the app on Channel 1
+  // once per roller connection session after Page 0xF3 arrives (and calibration readout finishes).
+  useEffect(() => {
+    if (
+      !activeDevice ||
+      deviceConnectionState !== 'connected' ||
+      scanning ||
+      busy ||
+      !stickRef.current?.isConnected
+    ) {
+      return;
+    }
+    const autoPmId = resolveAutoConnectPowerMeterId({
+      fecPowerAdjust,
+      powerMeterConnectedOnRoller: Boolean(extraInfo?.powerMeterConnected),
+      hasAppPowerMeter: Boolean(powerMeterDevice),
+      alreadyAttempted: pmAutoConnectAttemptedRef.current,
+    });
+    if (autoPmId === null) {
+      return;
+    }
+    pmAutoConnectAttemptedRef.current = true;
+    void connectPowerMeter(autoPmId);
+  }, [
+    activeDevice,
+    deviceConnectionState,
+    scanning,
+    busy,
+    fecPowerAdjust,
+    extraInfo?.powerMeterConnected,
+    powerMeterDevice,
+    connectPowerMeter,
+  ]);
 
   const writeFecSettings = useCallback(
     async (opts: {
@@ -1602,21 +1763,32 @@ export function useAntDevice() {
 
       setError(null);
       setBusy(true);
+      pairingRef.current = true;
       try {
+        // Avoid colliding with an in-flight readAllCalibration() on ANT+ Channel 0.
+        for (let i = 0; i < 30 && readingCalRef.current && !fecPowerAdjustRef.current; i++) {
+          if (activeDeviceRef.current !== dev || !stickRef.current?.isConnected) return false;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+
         let current = fecPowerAdjustRef.current;
         if (!current) {
           setStatusMessage('Reading roller power-meter settings…');
-          await stick
-            .sendAcknowledged(
-              encodeRequestDataPage(AntPage.IRT_POWER_ADJUST),
-              2,
-              'Req 0xF3 before pairing',
-            )
-            .catch(() => {});
-          for (let i = 0; i < 16 && !fecPowerAdjustRef.current; i++) {
-            await new Promise((r) => setTimeout(r, 100));
+          for (let attempt = 0; attempt < 2 && !current; attempt++) {
+            if (activeDeviceRef.current !== dev || !stickRef.current?.isConnected) return false;
+            await stick
+              .sendAcknowledged(
+                encodeRequestDataPage(AntPage.IRT_POWER_ADJUST),
+                3,
+                attempt === 0 ? 'Req 0xF3 before pairing' : 'Retry Req 0xF3 before pairing',
+              )
+              .catch(() => {});
+            for (let i = 0; i < 16 && !fecPowerAdjustRef.current; i++) {
+              if (activeDeviceRef.current !== dev || !stickRef.current?.isConnected) return false;
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            current = fecPowerAdjustRef.current;
           }
-          current = fecPowerAdjustRef.current;
         }
 
         if (!current) {
@@ -1625,6 +1797,8 @@ export function useAntDevice() {
           );
           return false;
         }
+
+        if (activeDeviceRef.current !== dev || !stickRef.current?.isConnected) return false;
 
         const opts = buildRollerPowerMeterPairingOpts(current, powerMeterId, persist);
         const payload = encodeFecWritePowerAdjust(opts);
@@ -1664,6 +1838,7 @@ export function useAntDevice() {
         setError(err instanceof Error ? err.message : String(err));
         return false;
       } finally {
+        pairingRef.current = false;
         setBusy(false);
       }
     },

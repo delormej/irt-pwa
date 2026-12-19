@@ -14,7 +14,7 @@ import {
   RideStats,
 } from '../hooks/useAntDevice';
 import { LiveRideChart } from './LiveRideChart';
-import { BikeIcon, CheckIcon, SpeedIcon, TuneIcon } from './m3/Icons';
+import { BikeIcon, CheckIcon, ReplayIcon, SpeedIcon, SunIcon, TuneIcon } from './m3/Icons';
 
 const MPS_TO_MPH = 2.23693629;
 const METERS_TO_MILES = 0.000621371;
@@ -27,6 +27,24 @@ function formatElapsed(totalSeconds: number): string {
   const mm = String(m).padStart(2, '0');
   const ss = String(s).padStart(2, '0');
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function resolveRideCadence(params: {
+  telemetry: TrainerTelemetry;
+  powerMeterTelemetry?: BikePowerTelemetry | null;
+  powerMeterConnectionState?: DeviceConnectionState;
+}): { cadenceRpm: number | null; source: 'pm' | 'roller' | null } {
+  const pmCadence =
+    params.powerMeterConnectionState === 'connected'
+      ? params.powerMeterTelemetry?.cadenceRpm
+      : undefined;
+  if (pmCadence !== undefined) {
+    return { cadenceRpm: pmCadence, source: 'pm' };
+  }
+  if (params.telemetry.cadenceRpm !== undefined) {
+    return { cadenceRpm: params.telemetry.cadenceRpm, source: 'roller' };
+  }
+  return { cadenceRpm: null, source: null };
 }
 
 interface RideViewProps {
@@ -87,6 +105,19 @@ export function RideView({
   const speedMph = telemetry.speedMps !== undefined ? telemetry.speedMps * MPS_TO_MPH : null;
   const speedKph = telemetry.speedMps !== undefined ? telemetry.speedMps * 3.6 : null;
   const distMiles = rideStats.distanceMeters * METERS_TO_MILES;
+  const cadence = resolveRideCadence({
+    telemetry,
+    powerMeterTelemetry,
+    powerMeterConnectionState,
+  });
+  const cadenceSub =
+    cadence.source === 'pm'
+      ? extraInfo?.powerMeterConnected
+        ? 'PM: Connected'
+        : 'App PM · Roller PM: Off'
+      : powerMeterConnectionState === 'connected' && !extraInfo?.powerMeterConnected
+        ? 'Roller PM: Off'
+        : `PM: ${extraInfo?.powerMeterConnected ? 'Connected' : 'Off'}`;
   const avgPower =
     avgWindow === 3
       ? rideStats.powerAvg3s
@@ -104,12 +135,21 @@ export function RideView({
               <BikeIcon size={22} />
             </span>
             <h2>Live Ride Telemetry</h2>
-            {connectionState === 'searching' && <span className="md-chip warn">Searching…</span>}
-            {connectionState === 'lost' && <span className="md-chip danger">No signal</span>}
-            {screenAwake && <span className="md-chip ok">Screen Awake</span>}
+            {connectionState === 'searching' && <span className="md-chip warn sm">Searching…</span>}
+            {connectionState === 'lost' && <span className="md-chip danger sm">No signal</span>}
+            {screenAwake && (
+              <span
+                className="md-wake-badge"
+                title="Screen awake"
+                aria-label="Screen awake"
+                role="img"
+              >
+                <SunIcon size={14} />
+              </span>
+            )}
           </div>
 
-          <div className="md-row">
+          <div className="md-ride-header-controls">
             <div className="md-segmented" role="group" aria-label="Power average window">
               {([3, 10, 30] as const).map((sec) => {
                 const selected = avgWindow === sec;
@@ -126,8 +166,15 @@ export function RideView({
                 );
               })}
             </div>
-            <button type="button" className="md-btn md-btn-outlined sm" onClick={onResetRide}>
-              Reset Ride
+            <button
+              type="button"
+              className="md-btn md-btn-outlined sm"
+              onClick={onResetRide}
+              aria-label="Reset ride"
+              title="Reset ride stats and chart"
+            >
+              <ReplayIcon size={15} />
+              Reset
             </button>
           </div>
         </div>
@@ -190,12 +237,10 @@ export function RideView({
           <div className="md-metric">
             <div className="md-metric-label">Cadence</div>
             <div className="md-metric-value">
-              {telemetry.cadenceRpm !== undefined ? telemetry.cadenceRpm : '—'}
+              {cadence.cadenceRpm !== null ? cadence.cadenceRpm : '—'}
               <span className="md-unit"> rpm</span>
             </div>
-            <div className="md-metric-sub">
-              PM: {extraInfo?.powerMeterConnected ? 'Connected' : 'Off'}
-            </div>
+            <div className="md-metric-sub">{cadenceSub}</div>
           </div>
 
           <div className="md-metric">

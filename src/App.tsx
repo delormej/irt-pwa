@@ -257,18 +257,43 @@ export function App() {
   const [showAllDevices, setShowAllDevices] = useState(false);
   const [manualEntryOpen, setManualEntryOpen] = useState(false);
 
-  // Expandable Scan & Connect card: keep open until the user clicks Hide
-  // (auto-expand when USB disconnects or all devices disconnect)
+  // Expandable Scan & Connect card: keep open until the user clicks Hide,
+  // auto-hide once per roller connection when a power meter is already paired to the roller,
+  // and auto-expand when USB disconnects or all devices disconnect.
   const isAnyDeviceConnected =
     ant.deviceConnectionState === 'connected' || ant.powerMeterConnectionState === 'connected';
+  const rollerPairedPmId = ant.fecPowerAdjust?.powerMeterId ?? null;
+  const isRollerPmAuto = rollerPairedPmId === 0;
+  const isRollerPmSpecific =
+    rollerPairedPmId !== null && rollerPairedPmId > 0 && rollerPairedPmId < 0xffff;
+  const hasRollerPairedPm =
+    isRollerPmSpecific || (isRollerPmAuto && Boolean(ant.extraInfo?.powerMeterConnected));
   const [scanCardExpanded, setScanCardExpanded] = useState<boolean>(!isAnyDeviceConnected);
   const prevAnyConnectedRef = useRef<boolean>(isAnyDeviceConnected);
+  const autoHiddenForRollerRef = useRef<string | null>(null);
   useEffect(() => {
+    if (!ant.stickConnected || !ant.activeDevice) {
+      autoHiddenForRollerRef.current = null;
+    }
     if (!ant.stickConnected || (prevAnyConnectedRef.current && !isAnyDeviceConnected)) {
       setScanCardExpanded(true);
+    } else if (
+      ant.activeDevice &&
+      ant.deviceConnectionState === 'connected' &&
+      hasRollerPairedPm &&
+      autoHiddenForRollerRef.current !== `${ant.activeDevice.deviceId}`
+    ) {
+      autoHiddenForRollerRef.current = `${ant.activeDevice.deviceId}`;
+      setScanCardExpanded(false);
     }
     prevAnyConnectedRef.current = isAnyDeviceConnected;
-  }, [ant.stickConnected, isAnyDeviceConnected]);
+  }, [
+    ant.stickConnected,
+    ant.activeDevice,
+    ant.deviceConnectionState,
+    isAnyDeviceConnected,
+    hasRollerPairedPm,
+  ]);
 
   // Servo & trainer mode controls
   const [trainerMode, setTrainerMode] = useState<TrainerMode | null>(null);
@@ -579,10 +604,6 @@ export function App() {
       return a.deviceId - b.deviceId;
     });
 
-  const rollerPairedPmId = ant.fecPowerAdjust?.powerMeterId ?? null;
-  const isRollerPmAuto = rollerPairedPmId === 0;
-  const isRollerPmSpecific =
-    rollerPairedPmId !== null && rollerPairedPmId > 0 && rollerPairedPmId < 0xffff;
   const appPmId = ant.powerMeterDevice?.deviceId ?? null;
   const isPmLinkedToRoller = Boolean(
     ant.activeDevice &&
@@ -617,13 +638,6 @@ export function App() {
       : ant.deviceConnectionState === 'searching'
         ? ' · Searching…'
         : ' · Disconnected';
-
-  const pmPillClass =
-    ant.powerMeterConnectionState === 'connected'
-      ? 'tertiary'
-      : ant.powerMeterConnectionState === 'searching'
-        ? 'warn'
-        : 'danger';
 
   // Input validation (red outlines + disabled Write/Set buttons on invalid values)
   const servoErr = validateServoPosition(servoInput);
@@ -707,11 +721,65 @@ export function App() {
       !ant.activeDevice &&
       !ant.powerMeterDevice &&
       scanCardExpanded);
+  const isStaleSearchingMessage =
+    (ant.powerMeterConnectionState === 'connected' &&
+      /^searching for power meter/i.test(ant.statusMessage)) ||
+    (ant.deviceConnectionState === 'connected' &&
+      /^searching for fe-c roller/i.test(ant.statusMessage));
+  const trimmedStatusMessage = ant.statusMessage.trim();
+  const isTransientStatusMessage =
+    /^(finished calibration readout|reconnected to |paired roller |unpaired power meter |roller set to |ack:|connected to |disconnected from |scan stopped|spin-down calibration passed|spin-down calibration failed)/i.test(
+      trimmedStatusMessage,
+    );
+  const [dismissedStatusMsg, setDismissedStatusMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setDismissedStatusMsg(null);
+    if (!trimmedStatusMessage || !isTransientStatusMessage) return;
+    const timer = setTimeout(() => {
+      setDismissedStatusMsg(trimmedStatusMessage);
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [trimmedStatusMessage, isTransientStatusMessage]);
+
   const showStatusBanner =
     ant.webUsbSupported &&
     ant.stickConnected &&
-    Boolean(ant.statusMessage.trim()) &&
-    !isRedundantScanMessage;
+    Boolean(trimmedStatusMessage) &&
+    !isRedundantScanMessage &&
+    !isStaleSearchingMessage &&
+    dismissedStatusMsg !== trimmedStatusMessage;
+
+  const anyDeviceLost = Boolean(
+    (ant.activeDevice && ant.deviceConnectionState === 'lost') ||
+      (ant.powerMeterDevice && ant.powerMeterConnectionState === 'lost'),
+  );
+  const anyDeviceSearching = Boolean(
+    (ant.activeDevice && ant.deviceConnectionState === 'searching') ||
+      (ant.powerMeterDevice && ant.powerMeterConnectionState === 'searching'),
+  );
+  const connPillTone = anyDeviceLost
+    ? 'danger'
+    : anyDeviceSearching
+      ? 'warn'
+      : ant.deviceConnectionState === 'connected'
+        ? 'ok'
+        : ant.powerMeterConnectionState === 'connected'
+          ? 'tertiary'
+          : 'neutral';
+  const rollerShortId = ant.activeDevice ? `${ant.activeDevice.deviceId || 'Any'}` : null;
+  const pmShortId = ant.powerMeterDevice ? `${ant.powerMeterDevice.deviceId || 'Any'}` : null;
+  const connPillTitleParts: string[] = [ant.stickName];
+  if (ant.activeDevice) {
+    connPillTitleParts.push(`Roller #${rollerShortId} (${ant.deviceConnectionState})`);
+  }
+  if (ant.powerMeterDevice) {
+    connPillTitleParts.push(
+      `PM #${pmShortId} (${ant.powerMeterConnectionState}${isPmLinkedToRoller ? ', paired' : ''})`,
+    );
+  }
+  const connPillTitle = `${connPillTitleParts.join(' · ')} — tap to ${
+    scanCardExpanded ? 'hide' : 'manage'
+  } connections`;
 
   return (
     <div className={`md-shell ${navHidden ? 'nav-hidden' : ''}`}>
@@ -824,30 +892,13 @@ export function App() {
           </div>
 
           <div className="md-top-bar-actions">
-            {ant.stickConnected && !scanCardExpanded && (
-              <span className="md-chip ok">
-                <UsbIcon size={16} />
-                {ant.stickName}
-              </span>
-            )}
-
-            {ant.activeDevice && (
-              <span className={`md-chip ${devicePillClass}`}>
-                <SensorsIcon size={16} />
-                Roller {ant.activeDevice.deviceId || 'Wildcard'} ·{' '}
-                {DEVICE_TYPE_LABELS[ant.activeDevice.deviceType] ??
-                  `0x${ant.activeDevice.deviceType.toString(16)}`}
-                {devicePillStatus}
-              </span>
-            )}
-
             {ant.activeDevice &&
               ant.bootDiagnostics &&
               (ant.rebootDetectedInSession ||
                 ant.bootDiagnostics.bootCount > 1 ||
                 ant.bootDiagnostics.hasErrorReset) && (
                 <span
-                  className={`md-chip ${
+                  className={`md-chip sm ${
                     ant.bootDiagnostics.hasErrorReset || ant.rebootDetectedInSession
                       ? 'danger'
                       : 'warn'
@@ -867,55 +918,102 @@ export function App() {
                     ant.bootDiagnostics.uptimeSaturated,
                   )}`}
                 >
-                  <WarningIcon size={15} />
-                  {ant.rebootDetectedInSession
-                    ? 'Rebooted'
-                    : `Boot #${ant.bootDiagnostics.bootCount}`}
-                  {ant.bootDiagnostics.hasErrorReset
-                    ? ` · ${describeNrfErrorCode(ant.bootDiagnostics.lastErrorCode).name}`
-                    : ''}
+                  <WarningIcon size={14} />
+                  <span className="md-boot-chip-mobile-compact">
+                    {ant.rebootDetectedInSession
+                      ? 'Rebooted'
+                      : `Boot #${ant.bootDiagnostics.bootCount}`}
+                    {ant.bootDiagnostics.hasErrorReset
+                      ? ` · ${describeNrfErrorCode(ant.bootDiagnostics.lastErrorCode).name}`
+                      : ''}
+                  </span>
                 </span>
               )}
 
-            {ant.powerMeterDevice && (
-              <span className={`md-chip ${pmPillClass}`}>
-                <BoltIcon size={16} />
-                PM {ant.powerMeterDevice.deviceId || 'Wildcard'}
-                {ant.powerMeterConnectionState === 'connected' &&
-                ant.powerMeterTelemetry?.instantPowerW !== undefined
-                  ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
-                  : ant.powerMeterConnectionState === 'searching'
-                    ? ' · Searching…'
-                    : ant.powerMeterConnectionState === 'lost'
-                      ? ' · No signal'
-                      : ''}
-              </span>
+            {ant.stickConnected && !scanCardExpanded && canQuickPairAppPm && appPmId !== null && (
+              <button
+                type="button"
+                className="md-btn md-btn-filled sm md-desktop-only-btn"
+                onClick={() => void ant.pairRollerPowerMeter(appPmId, true)}
+                disabled={ant.busy}
+                title="Pair this power meter to your roller (saved to roller, preserves smoothing settings)"
+              >
+                <LinkIcon size={15} />
+                {isRollerPmSpecific ? `Pair #${appPmId}` : 'Pair'}
+              </button>
+            )}
+
+            {ant.stickConnected && (
+              <button
+                type="button"
+                className={`md-conn-pill ${connPillTone}${scanCardExpanded ? ' expanded' : ''}`}
+                aria-expanded={scanCardExpanded}
+                aria-controls="scan-connect-panel"
+                aria-label={connPillTitle}
+                title={connPillTitle}
+                onClick={() => setScanCardExpanded((v) => !v)}
+              >
+                <span className={`md-status-dot ${connPillTone}`} aria-hidden="true" />
+                {rollerShortId && pmShortId ? (
+                  <>
+                    <span>{rollerShortId}</span>
+                    {isPmLinkedToRoller ? (
+                      <SwapHorizIcon size={13} className="md-conn-pill-link" />
+                    ) : (
+                      <span>·</span>
+                    )}
+                    <span>{pmShortId}</span>
+                  </>
+                ) : rollerShortId ? (
+                  <span>{rollerShortId}</span>
+                ) : pmShortId ? (
+                  <span>PM {pmShortId}</span>
+                ) : (
+                  <span>Connect</span>
+                )}
+                {activeTab !== 'ride' &&
+                  ant.powerMeterConnectionState === 'connected' &&
+                  ant.powerMeterTelemetry?.instantPowerW !== undefined && (
+                    <span className="md-conn-pill-extra">
+                      · {ant.powerMeterTelemetry.instantPowerW} W
+                    </span>
+                  )}
+                {anyDeviceLost && <span className="md-conn-pill-extra">· Lost</span>}
+                {!anyDeviceLost && anyDeviceSearching && (
+                  <span className="md-conn-pill-extra">· …</span>
+                )}
+                <span className={`md-scan-chevron ${scanCardExpanded ? 'expanded' : ''}`}>
+                  <ChevronDownIcon size={15} />
+                </span>
+              </button>
             )}
 
             {ant.stickConnected &&
               (!ant.recording ? (
                 <button
                   type="button"
-                  className="md-btn md-btn-tonal sm"
+                  className="md-rec-btn"
                   onClick={() => void ant.startRecording(true)}
+                  aria-label="Record ANT Log"
                   title={
                     ant.fileSystemSaveSupported
                       ? 'Stream all ANT+ messages to a .jsonl file on disk'
                       : 'Record all ANT+ messages and download as .jsonl when stopped'
                   }
                 >
-                  <RecordDotIcon size={14} />
-                  Record ANT Log
+                  <RecordDotIcon size={12} />
+                  <span className="md-rec-label">Record ANT Log</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  className="md-btn md-btn-danger sm"
+                  className="md-rec-btn recording"
                   onClick={() => void ant.stopRecording()}
+                  aria-label={`Stop recording (${ant.recordedPacketCount.toLocaleString()} packets)`}
                   title={`Recording to ${ant.recordingFilename}`}
                 >
-                  <StopIcon size={14} />
-                  Stop Rec ({ant.recordedPacketCount.toLocaleString()})
+                  <StopIcon size={12} />
+                  <span>{ant.recordedPacketCount.toLocaleString()}</span>
                 </button>
               ))}
 
@@ -926,7 +1024,7 @@ export function App() {
               aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
               title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
             >
-              {theme === 'dark' ? <SunIcon size={20} /> : <MoonIcon size={20} />}
+              {theme === 'dark' ? <SunIcon size={19} /> : <MoonIcon size={19} />}
             </button>
           </div>
         </header>
@@ -971,11 +1069,11 @@ export function App() {
               <span className="md-banner-icon">
                 <InfoIcon size={18} />
               </span>
-              <span>{ant.statusMessage}</span>
+              <span>{trimmedStatusMessage}</span>
             </div>
           )}
 
-          {/* Progressive connection slot: WebUSB notice -> Connect USB -> Scan & Connect */}
+          {/* Progressive connection slot: WebUSB notice -> Connect USB -> expanded Scan & Connect */}
           {!ant.webUsbSupported ? (
             <section className="md-card md-usb-card error" role="alert">
               <div className="md-usb-card-leading">
@@ -1038,29 +1136,27 @@ export function App() {
                 )}
               </button>
             </section>
-          ) : (
-          <section className={`md-card md-scan-card ${scanCardExpanded ? 'expanded' : ''}`}>
+          ) : scanCardExpanded ? (
+          <section className="md-card md-scan-card expanded">
             <div className="md-scan-card-header">
               <button
                 type="button"
                 className="md-scan-card-toggle"
                 aria-expanded={scanCardExpanded}
                 aria-controls="scan-connect-panel"
-                onClick={() => setScanCardExpanded((v) => !v)}
+                onClick={() => setScanCardExpanded(false)}
               >
                 <span className="md-card-icon">
                   <SensorsIcon size={22} />
                 </span>
                 <h2>Scan &amp; Connect</h2>
                 <span className="md-scan-summary-chips">
-                  {scanCardExpanded && (
-                    <span className="md-chip ok sm">
-                      <UsbIcon size={14} />
-                      {ant.stickName}
-                    </span>
-                  )}
+                  <span className="md-chip ok sm">
+                    <UsbIcon size={14} />
+                    {ant.stickName}
+                  </span>
 
-                  {scanCardExpanded && ant.scanning && (
+                  {ant.scanning && (
                     <span className="md-chip primary sm">
                       <span className="md-pulse-dot" aria-hidden="true" />
                       Listening…
@@ -1127,45 +1223,28 @@ export function App() {
               </button>
 
               <div className="md-row">
-                {!scanCardExpanded && canQuickPairAppPm && appPmId !== null && (
+                {!ant.scanning ? (
                   <button
                     type="button"
                     className="md-btn md-btn-filled sm"
-                    onClick={() => void ant.pairRollerPowerMeter(appPmId, true)}
+                    onClick={() => void ant.startScan()}
                     disabled={ant.busy}
-                    title="Pair this power meter to your roller (saved to roller, preserves smoothing settings)"
                   >
-                    <LinkIcon size={16} />
-                    {isRollerPmSpecific ? `Pair #${appPmId}` : 'Pair to Roller'}
+                    Scan
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="md-btn md-btn-tonal sm"
+                    onClick={() => void ant.stopScan()}
+                  >
+                    Stop Scan
                   </button>
                 )}
 
-                {(scanCardExpanded || !ant.activeDevice) &&
-                  (!ant.scanning ? (
-                    <button
-                      type="button"
-                      className="md-btn md-btn-filled sm"
-                      onClick={() => {
-                        if (!scanCardExpanded) setScanCardExpanded(true);
-                        void ant.startScan();
-                      }}
-                      disabled={ant.busy}
-                    >
-                      Scan
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="md-btn md-btn-tonal sm"
-                      onClick={() => void ant.stopScan()}
-                    >
-                      Stop Scan
-                    </button>
-                  ))}
-
                 <button
                   type="button"
-                  className={`md-btn sm ${scanCardExpanded ? 'md-btn-outlined' : 'md-btn-text'}`}
+                  className="md-btn md-btn-outlined sm"
                   onClick={() => void ant.disconnectStick()}
                   disabled={ant.busy}
                   title="Disconnect ANT+ USB Stick"
@@ -1178,11 +1257,11 @@ export function App() {
                   className="md-btn md-btn-text sm"
                   aria-expanded={scanCardExpanded}
                   aria-controls="scan-connect-panel"
-                  aria-label={scanCardExpanded ? 'Collapse Scan & Connect' : 'Expand Scan & Connect'}
-                  onClick={() => setScanCardExpanded((v) => !v)}
+                  aria-label="Collapse Scan & Connect"
+                  onClick={() => setScanCardExpanded(false)}
                 >
-                  <span>{scanCardExpanded ? 'Hide' : 'Manage'}</span>
-                  <span className={`md-scan-chevron ${scanCardExpanded ? 'expanded' : ''}`}>
+                  <span>Hide</span>
+                  <span className="md-scan-chevron expanded">
                     <ChevronDownIcon size={18} />
                   </span>
                 </button>
@@ -1679,7 +1758,7 @@ export function App() {
               </div>
             )}
           </section>
-          )}
+          ) : null}
 
           {activeTab === 'calibration' ? (
             <div className="md-stack">
