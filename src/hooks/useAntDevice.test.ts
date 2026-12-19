@@ -3,6 +3,7 @@ import {
   DEVICE_RX_TIMEOUT_MS,
   buildMagOffSpinDownPayload,
   buildMoveServoPayloads,
+  buildRollerPowerMeterPairingOpts,
   evaluateConnectionState,
   inferSpinDownModeFromProgress,
   shouldRefreshSettingsAfterSpinDown,
@@ -165,3 +166,44 @@ describe('Spin-down calibration hook helpers', () => {
     expect(inferSpinDownModeFromProgress(unknown)).toBe('mag_off');
   });
 });
+
+describe('buildRollerPowerMeterPairingOpts', () => {
+  const current = {
+    powerMeterId: 11111,
+    adjustSeconds: 5,
+    averageSeconds: 2,
+    servoSmoothingSteps: 7,
+    minAdjustSpeedMps: 45,
+  };
+
+  it('preserves existing 0xF3 tuning settings and defaults persist to true', () => {
+    expect(buildRollerPowerMeterPairingOpts(current, 54321)).toEqual({
+      powerMeterId: 54321,
+      adjustSeconds: 5,
+      averageSeconds: 2,
+      servoSmoothingSteps: 7,
+      minAdjustSpeedMps: 45,
+      persist: true,
+    });
+  });
+
+  it('supports unpair (0xFFFF), auto-pair (0), and explicit RAM-only writes', () => {
+    expect(buildRollerPowerMeterPairingOpts(current, 0xffff, false)).toEqual({
+      powerMeterId: 0xffff,
+      adjustSeconds: 5,
+      averageSeconds: 2,
+      servoSmoothingSteps: 7,
+      minAdjustSpeedMps: 45,
+      persist: false,
+    });
+    expect(buildRollerPowerMeterPairingOpts(current, 0)).toEqual({
+      powerMeterId: 0,
+      adjustSeconds: 5,
+      averageSeconds: 2,
+      servoSmoothingSteps: 7,
+      minAdjustSpeedMps: 45,
+      persist: true,
+    });
+  });
+});
+

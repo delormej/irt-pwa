@@ -927,7 +927,7 @@ export function CalibrationLabView({
             <span>
               Reference Power Meter is not connected. You can still run any protocol, but{' '}
               <code>pm_watts</code> and <code>pm_cadence</code> will be blank in the exported CSV.
-              Pair an external ANT+ Bike Power meter in <strong>Bench &amp; Settings</strong> for
+              Pair an external ANT+ Bike Power meter in <strong>Scan &amp; Connect</strong> for
               model fitting.
             </span>
           </div>
@@ -979,7 +979,7 @@ export function CalibrationLabView({
             </span>
             <span>
               Trainer is not connected. Automatic servo/ERG/grade commands will be skipped until you
-              connect a roller in <strong>Bench &amp; Settings</strong>.
+              connect a roller in <strong>Scan &amp; Connect</strong>.
             </span>
           </div>
         )}
