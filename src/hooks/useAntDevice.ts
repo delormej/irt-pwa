@@ -123,6 +123,63 @@ export function shouldRefreshSettingsAfterSpinDown(
 }
 
 /**
+ * Continuous tire warmup constants mirroring emotion firmware `calibration.h`
+ * (`CALIBRATION_WARMUP_TICKS`, `CALIBRATION_WARMUP_DECAY_PER_TICK` at 4 Hz,
+ * `CALIBRATION_FLYWHEEL_TICKS_PER_M`).
+ */
+export const CALIBRATION_WARMUP_TICKS = 35_000;
+export const CALIBRATION_WARMUP_DECAY_PER_SEC = 29 * 4; // 116 ticks/s idle cool-down
+export const CALIBRATION_FLYWHEEL_TICKS_PER_M = 17.391304;
+
+export interface WarmupTrackerState {
+  initialized: boolean;
+  lastFlywheelTicks: number | null;
+  lastSampleMs: number | null;
+  warmupTicks: number;
+}
+
+export function createInitialWarmupTrackerState(): WarmupTrackerState {
+  return { initialized: false, lastFlywheelTicks: null, lastSampleMs: null, warmupTicks: 0 };
+}
+
+/**
+ * Advance continuous warmup progress from incoming 16-bit Page 0xF1 `flywheelRevs`
+ * (`accum_flywheel_ticks`), mirroring firmware accumulation and idle decay without rounding drift.
+ */
+export function advanceWarmupTracker(
+  state: WarmupTrackerState,
+  flywheelTicks: number,
+  nowMs: number,
+): WarmupTrackerState {
+  const currentTicks = flywheelTicks & 0xffff;
+  if (!state.initialized || state.lastFlywheelTicks === null || state.lastSampleMs === null) {
+    return {
+      initialized: true,
+      lastFlywheelTicks: currentTicks,
+      lastSampleMs: nowMs,
+      warmupTicks: state.warmupTicks,
+    };
+  }
+  const deltaTicks = (currentTicks - state.lastFlywheelTicks) & 0xffff;
+  if (deltaTicks > 0) {
+    return {
+      initialized: true,
+      lastFlywheelTicks: currentTicks,
+      lastSampleMs: nowMs,
+      warmupTicks: Math.min(CALIBRATION_WARMUP_TICKS, state.warmupTicks + deltaTicks),
+    };
+  }
+  const dtMs = Math.max(0, nowMs - state.lastSampleMs);
+  const decay = (dtMs / 1000) * CALIBRATION_WARMUP_DECAY_PER_SEC;
+  return {
+    initialized: true,
+    lastFlywheelTicks: currentTicks,
+    lastSampleMs: nowMs,
+    warmupTicks: Math.max(0, state.warmupTicks - decay),
+  };
+}
+
+/**
  * Firmware's `resistance_position_set()` (Page 0xF0 cmd 0x61) moves the servo directly
  * without changing `m_resistance_state.mode`. When exiting a closed-loop mode (ERG = 2
  * or Sim/Grade = 3), prepend a matching FE-C Basic Resistance (Page 0x30) command so the
@@ -305,6 +362,7 @@ export function useAntDevice() {
   const [spinDownResponse, setSpinDownResponse] = useState<FecCalibrationResponse | null>(null);
   const [spinDownRefreshingSettings, setSpinDownRefreshingSettings] = useState(false);
   const [spinDownPreviousRr, setSpinDownPreviousRr] = useState<number | null>(null);
+  const [warmupTicks, setWarmupTicks] = useState(0);
   const [packetLogs, setPacketLogs] = useState<PacketLogEntry[]>([]);
   const [logPaused, setLogPaused] = useState(false);
 
@@ -322,6 +380,7 @@ export function useAntDevice() {
   const spinDownResponseRef = useRef<FecCalibrationResponse | null>(null);
   const spinDownRespHandledRef = useRef(false);
   const spinDownPreviousRrRef = useRef<number | null>(null);
+  const warmupTrackerRef = useRef<WarmupTrackerState>(createInitialWarmupTrackerState());
   const spinDownRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spinDownRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -499,6 +558,11 @@ export function useAntDevice() {
     setSpinDownPreviousRr(null);
     setSpinDownRefreshingSettings(false);
   }, [clearSpinDownRefreshTimers]);
+
+  const resetWarmupTracker = useCallback(() => {
+    warmupTrackerRef.current = createInitialWarmupTrackerState();
+    setWarmupTicks(0);
+  }, []);
 
   const resetRide = useCallback(() => {
     prevElapsedRawRef.current = null;
@@ -728,9 +792,13 @@ export function useAntDevice() {
       }
       if (page === AntPage.IRT_EXTRA_INFO) {
         const decoded = decodeIrtExtraInfo(data);
+        const now = Date.now();
         latestExtraRef.current = decoded;
         setExtraInfo(decoded);
-        recordRidePoint(Date.now());
+        const nextWarmup = advanceWarmupTracker(warmupTrackerRef.current, decoded.flywheelRevs, now);
+        warmupTrackerRef.current = nextWarmup;
+        setWarmupTicks(Math.round(nextWarmup.warmupTicks));
+        recordRidePoint(now);
         return;
       }
       if (page === AntPage.PRODUCT_INFO) {
@@ -911,7 +979,8 @@ export function useAntDevice() {
     setBootDiagnostics(null);
     setRebootDetectedInSession(false);
     resetSpinDownState();
-  }, [resetSpinDownState]);
+    resetWarmupTracker();
+  }, [resetSpinDownState, resetWarmupTracker]);
 
   // Guard against stale connected UI state after HMR / Fast Refresh closes the USB handle
   useEffect(() => {
@@ -1159,6 +1228,7 @@ export function useAntDevice() {
         setBootDiagnostics(null);
         setRebootDetectedInSession(false);
         resetSpinDownState();
+        resetWarmupTracker();
 
         activeDeviceRef.current = null;
         connectedAtMsRef.current = null;
@@ -1180,7 +1250,7 @@ export function useAntDevice() {
         setBusy(false);
       }
     },
-    [getSessionMetadata, resetRide, resetSpinDownState],
+    [getSessionMetadata, resetRide, resetSpinDownState, resetWarmupTracker],
   );
 
   const connectPowerMeter = useCallback(
@@ -1751,6 +1821,7 @@ export function useAntDevice() {
     spinDownResponse,
     spinDownRefreshingSettings,
     spinDownPreviousRr,
+    warmupTicks,
     packetLogs,
     logPaused,
     setLogPaused,

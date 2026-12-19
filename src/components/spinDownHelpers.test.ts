@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   computeCoastGaugeMetrics,
   computeValueDelta,
+  computeWarmupCountdown,
   formatSpinDownSpeed,
+  formatWarmupEta,
 } from './SpinDownCalibrationCard';
 
 describe('SpinDownCalibrationCard pure helpers', () => {
@@ -42,5 +44,29 @@ describe('SpinDownCalibrationCard pure helpers', () => {
 
     const verySlow = computeCoastGaugeMetrics(12000, 5720);
     expect(verySlow.measuredPct).toBe(96);
+  });
+
+  it('computes warmup countdown ETA, progress percentage, and handles stopped/complete states', () => {
+    const start = computeWarmupCountdown(0, 6.7056); // 15.0 mph
+    expect(start.progressPct).toBe(0);
+    expect(start.remainingTicks).toBe(35_000);
+    expect(start.remainingMeters).toBeCloseTo(2012.5, 0);
+    expect(start.etaSeconds).toBeCloseTo(300.1, 0);
+    expect(formatWarmupEta(start.etaSeconds)).toBe('5:01');
+
+    const mid = computeWarmupCountdown(17_500, 8.9408); // 20.0 mph, halfway
+    expect(mid.progressPct).toBe(50);
+    expect(mid.etaSeconds).toBeCloseTo(112.5, 0);
+    expect(formatWarmupEta(mid.etaSeconds)).toBe('1:53');
+
+    const stopped = computeWarmupCountdown(10_000, 0.4);
+    expect(stopped.etaSeconds).toBeNull();
+    expect(formatWarmupEta(stopped.etaSeconds)).toBe('—');
+
+    const done = computeWarmupCountdown(40_000, 0);
+    expect(done.progressPct).toBe(100);
+    expect(done.remainingTicks).toBe(0);
+    expect(done.etaSeconds).toBe(0);
+    expect(formatWarmupEta(done.etaSeconds)).toBe('0:00');
   });
 });

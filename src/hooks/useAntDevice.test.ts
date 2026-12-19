@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CALIBRATION_WARMUP_DECAY_PER_SEC,
+  CALIBRATION_WARMUP_TICKS,
   DEVICE_RX_TIMEOUT_MS,
+  advanceWarmupTracker,
   buildMagOffSpinDownPayload,
   buildMoveServoPayloads,
   buildRollerPowerMeterPairingOpts,
+  createInitialWarmupTrackerState,
   evaluateConnectionState,
   inferSpinDownModeFromProgress,
   shouldRefreshSettingsAfterSpinDown,
@@ -206,4 +210,40 @@ describe('buildRollerPowerMeterPairingOpts', () => {
     });
   });
 });
+
+describe('advanceWarmupTracker', () => {
+  it('initializes baseline on first flywheel packet without adding historical ticks', () => {
+    const s0 = createInitialWarmupTrackerState();
+    const s1 = advanceWarmupTracker(s0, 12345, 1_000);
+    expect(s1.initialized).toBe(true);
+    expect(s1.lastFlywheelTicks).toBe(12345);
+    expect(s1.warmupTicks).toBe(0);
+  });
+
+  it('accumulates forward deltas including 16-bit rollover and clamps at CALIBRATION_WARMUP_TICKS', () => {
+    let s = advanceWarmupTracker(createInitialWarmupTrackerState(), 65500, 1_000);
+    s = advanceWarmupTracker(s, 100, 2_000); // wrap delta = (100 - 65500) & 0xFFFF = 136
+    expect(s.warmupTicks).toBe(136);
+
+    s = advanceWarmupTracker(s, 40_100, 3_000);
+    expect(s.warmupTicks).toBe(CALIBRATION_WARMUP_TICKS);
+  });
+
+  it('decays smoothly at 116 ticks/sec when stopped without rounding drift and clamps at 0', () => {
+    let s = advanceWarmupTracker(createInitialWarmupTrackerState(), 1000, 0);
+    s = advanceWarmupTracker(s, 2000, 1_000);
+    expect(s.warmupTicks).toBe(1000);
+
+    // 100 packets at 10 ms each (1.0 s total stopped) should decay exactly 116 ticks
+    for (let i = 1; i <= 100; i++) {
+      s = advanceWarmupTracker(s, 2000, 1_000 + i * 10);
+    }
+    expect(s.warmupTicks).toBeCloseTo(1000 - CALIBRATION_WARMUP_DECAY_PER_SEC, 5);
+
+    // Long stop clamps cleanly to 0
+    s = advanceWarmupTracker(s, 2000, 20_000);
+    expect(s.warmupTicks).toBe(0);
+  });
+});
+
 

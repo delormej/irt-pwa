@@ -6,7 +6,11 @@ import {
   SpinDownUiStage,
 } from '../ant/irtProtocol';
 import { mpsToDisplaySpeed, SpeedUnit } from '../ant/speedUnits';
-import { SpinDownMode } from '../hooks/useAntDevice';
+import {
+  CALIBRATION_FLYWHEEL_TICKS_PER_M,
+  CALIBRATION_WARMUP_TICKS,
+  SpinDownMode,
+} from '../hooks/useAntDevice';
 import {
   ArrowForwardIcon,
   BoltIcon,
@@ -25,6 +29,7 @@ export interface SpinDownCalibrationCardProps {
   busy: boolean;
   speedUnit: SpeedUnit;
   liveSpeedMps?: number;
+  warmupTicks: number;
   fecSettings: FecIrtSettings | null;
   previousRr: number | null;
   skipWarmup: boolean;
@@ -44,11 +49,57 @@ const DEFAULT_WARMUP_SPEED_MPS = 6.71; // ~15.0 mph / 24.1 kph
 const COAST_STOP_SPEED_MPS = 2.0; // ~4.5 mph / 7.2 kph
 export const DEFAULT_MAG_OFF_TARGET_MS = 5720;
 export const DEFAULT_MAG_ON_TARGET_MS = 1830;
+const MIN_ETA_SPEED_MPS = 1.0; // Avoid inflated countdowns when barely rolling/stopped
 
 type StepStatus = 'pending' | 'active' | 'done' | 'error';
 
 export function formatSpinDownSpeed(mps: number, unit: SpeedUnit): string {
   return `${mpsToDisplaySpeed(mps, unit).toFixed(1)} ${unit}`;
+}
+
+export function computeWarmupCountdown(
+  warmupTicks: number,
+  speedMps?: number,
+): {
+  progressPct: number;
+  remainingTicks: number;
+  remainingMeters: number;
+  etaSeconds: number | null;
+} {
+  const safeTicks = Number.isFinite(warmupTicks) ? warmupTicks : 0;
+  const clampedTicks = Math.max(0, Math.min(CALIBRATION_WARMUP_TICKS, safeTicks));
+  const remainingTicks = CALIBRATION_WARMUP_TICKS - clampedTicks;
+  const progressPct = Math.min(
+    100,
+    Math.max(0, Math.round((clampedTicks / CALIBRATION_WARMUP_TICKS) * 100)),
+  );
+  const remainingMeters = remainingTicks / CALIBRATION_FLYWHEEL_TICKS_PER_M;
+  let etaSeconds: number | null;
+  if (remainingTicks === 0) {
+    etaSeconds = 0;
+  } else if (speedMps === undefined || !Number.isFinite(speedMps) || speedMps < MIN_ETA_SPEED_MPS) {
+    etaSeconds = null;
+  } else {
+    etaSeconds = remainingTicks / (speedMps * CALIBRATION_FLYWHEEL_TICKS_PER_M);
+  }
+  return { progressPct, remainingTicks, remainingMeters, etaSeconds };
+}
+
+export function formatWarmupEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) {
+    return '—';
+  }
+  const total = Math.ceil(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatRemainingDistance(meters: number, unit: SpeedUnit): string {
+  if (unit === 'mph') {
+    return `${(meters / 1609.344).toFixed(2)} mi left`;
+  }
+  return `${(meters / 1000).toFixed(2)} km left`;
 }
 
 export function computeValueDelta(
@@ -124,6 +175,7 @@ export function SpinDownCalibrationCard({
   busy,
   speedUnit,
   liveSpeedMps,
+  warmupTicks,
   fecSettings,
   previousRr,
   skipWarmup,
@@ -169,6 +221,8 @@ export function SpinDownCalibrationCard({
     liveSpeedMps !== undefined && targetSpeedMps > 0
       ? Math.min(100, Math.max(0, Math.round((liveSpeedMps / targetSpeedMps) * 100)))
       : 0;
+  const warmup = computeWarmupCountdown(warmupTicks, liveSpeedMps);
+  const warmupRemainingLabel = formatRemainingDistance(warmup.remainingMeters, speedUnit);
 
   const targetSpeedLabel = formatSpinDownSpeed(targetSpeedMps, speedUnit);
   const warmupSpeedLabel = formatSpinDownSpeed(DEFAULT_WARMUP_SPEED_MPS, speedUnit);
@@ -435,7 +489,9 @@ export function SpinDownCalibrationCard({
                 <span className="md-pulse-dot" aria-hidden="true" />
                 Step 1 of 3 · Warming up
               </span>
-              <span style={{ fontSize: '0.78rem', fontWeight: 500 }}>~5 min / 1.25 mi</span>
+              <span className="tabular" style={{ fontSize: '0.78rem', fontWeight: 500 }}>
+                {speedUnit === 'mph' ? '1.25 mi total' : '2.01 km total'}
+              </span>
             </div>
             <div className="md-stack" style={{ gap: 6 }}>
               <h3 className="md-sd-hero-heading">Warm up your tires</h3>
@@ -444,7 +500,11 @@ export function SpinDownCalibrationCard({
                 Acceleration starts automatically once warmup completes.
               </p>
             </div>
-            <div className="md-sd-tiles">
+            <div className="md-sd-tiles cols-3">
+              <div className="md-sd-tile span-mobile-2">
+                <div className="md-sd-tile-label">Est. remaining</div>
+                <div className="md-sd-tile-value">{formatWarmupEta(warmup.etaSeconds)}</div>
+              </div>
               <div className="md-sd-tile">
                 <div className="md-sd-tile-label">Current speed</div>
                 <div className="md-sd-tile-value">
@@ -456,6 +516,22 @@ export function SpinDownCalibrationCard({
                 <div className="md-sd-tile-value">
                   {ambientTempC !== undefined ? `${ambientTempC.toFixed(1)} °C` : '—'}
                 </div>
+              </div>
+            </div>
+            <div>
+              <div
+                className="md-sd-progress-track"
+                role="progressbar"
+                aria-valuenow={warmup.progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Warmup progress from flywheel ticks"
+              >
+                <div className="md-sd-progress-fill" style={{ width: `${warmup.progressPct}%` }} />
+              </div>
+              <div className="md-sd-progress-meta tabular">
+                <span>{warmup.progressPct}% complete</span>
+                <span>{warmupRemainingLabel}</span>
               </div>
             </div>
             {renderCancelButton()}

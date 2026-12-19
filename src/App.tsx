@@ -1688,6 +1688,7 @@ export function App() {
                 busy={ant.busy}
                 speedUnit={speedUnit}
                 liveSpeedMps={ant.telemetry.speedMps}
+                warmupTicks={ant.warmupTicks}
                 fecSettings={ant.fecSettings}
                 previousRr={ant.spinDownPreviousRr}
                 skipWarmup={skipWarmup}

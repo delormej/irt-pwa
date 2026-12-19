@@ -3540,6 +3540,10 @@ fieldset.md-field-group:disabled {
   transition: width 180ms linear;
 }
 
+.md-sd-hero.warmup .md-sd-progress-fill {
+  background: var(--md-ext-color-warning);
+}
+
 .md-sd-progress-meta {
   display: flex;
   justify-content: space-between;
