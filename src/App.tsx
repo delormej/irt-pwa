@@ -257,17 +257,18 @@ export function App() {
   const [showAllDevices, setShowAllDevices] = useState(false);
   const [manualEntryOpen, setManualEntryOpen] = useState(false);
 
-  // Expandable Scan & Connect card: keep open until the user clicks Hide (auto-expand when all devices disconnect)
+  // Expandable Scan & Connect card: keep open until the user clicks Hide
+  // (auto-expand when USB disconnects or all devices disconnect)
   const isAnyDeviceConnected =
     ant.deviceConnectionState === 'connected' || ant.powerMeterConnectionState === 'connected';
   const [scanCardExpanded, setScanCardExpanded] = useState<boolean>(!isAnyDeviceConnected);
   const prevAnyConnectedRef = useRef<boolean>(isAnyDeviceConnected);
   useEffect(() => {
-    if (prevAnyConnectedRef.current && !isAnyDeviceConnected) {
+    if (!ant.stickConnected || (prevAnyConnectedRef.current && !isAnyDeviceConnected)) {
       setScanCardExpanded(true);
     }
     prevAnyConnectedRef.current = isAnyDeviceConnected;
-  }, [isAnyDeviceConnected]);
+  }, [ant.stickConnected, isAnyDeviceConnected]);
 
   // Servo & trainer mode controls
   const [trainerMode, setTrainerMode] = useState<TrainerMode | null>(null);
@@ -689,13 +690,25 @@ export function App() {
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[3];
 
-  const handleToggleUsb = () => {
-    if (!ant.stickConnected) {
-      void ant.connectStick();
-    } else {
-      void ant.disconnectStick();
-    }
-  };
+  const usbWasDisconnected = ant.statusMessage
+    .toLowerCase()
+    .startsWith('usb stick disconnected');
+  const usbDisconnectDetail =
+    usbWasDisconnected && ant.statusMessage.includes(':')
+      ? ant.statusMessage.slice(ant.statusMessage.indexOf(':') + 1).trim()
+      : null;
+
+  const isRedundantScanMessage =
+    (ant.scanning && /scanning for ant\+ devices/i.test(ant.statusMessage)) ||
+    (ant.statusMessage === 'Scan stopped.' &&
+      !ant.activeDevice &&
+      !ant.powerMeterDevice &&
+      scanCardExpanded);
+  const showStatusBanner =
+    ant.webUsbSupported &&
+    ant.stickConnected &&
+    Boolean(ant.statusMessage.trim()) &&
+    !isRedundantScanMessage;
 
   return (
     <div className={`md-shell ${navHidden ? 'nav-hidden' : ''}`}>
@@ -709,21 +722,6 @@ export function App() {
             <span className="md-brand-title">Inside Ride</span>
             <span className="md-brand-sub">ANT+ Bench</span>
           </div>
-        </div>
-
-        <div className="md-rail-fab-wrap">
-          <button
-            type="button"
-            className={`md-fab ${ant.stickConnected ? 'connected' : ''}`}
-            onClick={handleToggleUsb}
-            disabled={(!ant.stickConnected && !ant.webUsbSupported) || ant.busy}
-            title={ant.stickConnected ? 'Disconnect ANT+ USB Stick' : 'Connect ANT+ USB Stick'}
-          >
-            <UsbIcon size={22} />
-            <span className="md-fab-label">
-              {ant.stickConnected ? 'Disconnect USB' : 'Connect ANT+'}
-            </span>
-          </button>
         </div>
 
         <nav className="md-rail-destinations" role="tablist" aria-orientation="vertical">
@@ -746,41 +744,43 @@ export function App() {
         </nav>
 
         <div className="md-rail-footer">
-          <div className="md-rail-status-card">
-            <div className="md-rail-status-row">
-              <span className={`md-status-dot ${ant.stickConnected ? 'ok' : ''}`} />
-              <span>{ant.stickConnected ? ant.stickName : 'USB Disconnected'}</span>
+          {ant.stickConnected && (
+            <div className="md-rail-status-card">
+              <div className="md-rail-status-row">
+                <span className="md-status-dot ok" />
+                <span>{ant.stickName}</span>
+              </div>
+              {ant.activeDevice && (
+                <div className="md-rail-status-row">
+                  <span className={`md-status-dot ${devicePillClass}`} />
+                  <span>
+                    Roller {ant.activeDevice.deviceId || 'Any'}
+                    {devicePillStatus}
+                  </span>
+                </div>
+              )}
+              {ant.powerMeterDevice && (
+                <div className="md-rail-status-row">
+                  <span
+                    className={`md-status-dot ${
+                      ant.powerMeterConnectionState === 'connected'
+                        ? 'ok'
+                        : ant.powerMeterConnectionState === 'searching'
+                          ? 'warn'
+                          : 'danger'
+                    }`}
+                  />
+                  <span>
+                    PM {ant.powerMeterDevice.deviceId || 'Any'}
+                    {ant.powerMeterConnectionState === 'connected' &&
+                    ant.powerMeterTelemetry?.instantPowerW !== undefined
+                      ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
+                      : ''}
+                  </span>
+                </div>
+              )}
             </div>
-            {ant.activeDevice && (
-              <div className="md-rail-status-row">
-                <span className={`md-status-dot ${devicePillClass}`} />
-                <span>
-                  Roller {ant.activeDevice.deviceId || 'Any'}
-                  {devicePillStatus}
-                </span>
-              </div>
-            )}
-            {ant.powerMeterDevice && (
-              <div className="md-rail-status-row">
-                <span
-                  className={`md-status-dot ${
-                    ant.powerMeterConnectionState === 'connected'
-                      ? 'ok'
-                      : ant.powerMeterConnectionState === 'searching'
-                        ? 'warn'
-                        : 'danger'
-                  }`}
-                />
-                <span>
-                  PM {ant.powerMeterDevice.deviceId || 'Any'}
-                  {ant.powerMeterConnectionState === 'connected' &&
-                  ant.powerMeterTelemetry?.instantPowerW !== undefined
-                    ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
-                    : ''}
-                </span>
-              </div>
-            )}
-          </div>
+          )}
 
           <div className="md-rail-footer-bar">
             <span className="md-rail-version" title={`Inside Ride ANT+ Bench ${appVersionLabel}`}>
@@ -821,10 +821,12 @@ export function App() {
           </div>
 
           <div className="md-top-bar-actions">
-            <span className={`md-chip ${ant.stickConnected ? 'ok' : ''}`}>
-              <UsbIcon size={16} />
-              {ant.stickConnected ? ant.stickName : 'USB Off'}
-            </span>
+            {ant.stickConnected && !scanCardExpanded && (
+              <span className="md-chip ok">
+                <UsbIcon size={16} />
+                {ant.stickName}
+              </span>
+            )}
 
             {ant.activeDevice && (
               <span className={`md-chip ${devicePillClass}`}>
@@ -916,19 +918,7 @@ export function App() {
 
             <button
               type="button"
-              className={`md-btn sm md-mobile-usb-btn ${
-                ant.stickConnected ? 'md-btn-danger' : 'md-btn-filled'
-              }`}
-              onClick={handleToggleUsb}
-              disabled={(!ant.stickConnected && !ant.webUsbSupported) || ant.busy}
-            >
-              <UsbIcon size={16} />
-              {ant.stickConnected ? 'Disconnect' : 'Connect USB'}
-            </button>
-
-            <button
-              type="button"
-              className="md-icon-btn md-mobile-usb-btn"
+              className="md-icon-btn md-mobile-only-btn"
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
               aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
               title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
@@ -939,19 +929,7 @@ export function App() {
         </header>
 
         <main className="md-content">
-          {!ant.webUsbSupported && (
-            <div className="md-banner error" role="alert">
-              <span className="md-banner-icon">
-                <WarningIcon size={20} />
-              </span>
-              <span>
-                WebUSB is unavailable in this browser. Open this PWA in Chrome, Chromium, Edge, or
-                Brave (desktop or Android with USB-C OTG).
-              </span>
-            </div>
-          )}
-
-          {ant.error && (
+          {ant.stickConnected && ant.error && (
             <div className="md-banner error" role="alert">
               <span className="md-banner-icon">
                 <WarningIcon size={20} />
@@ -985,14 +963,79 @@ export function App() {
             </div>
           )}
 
-          <div className="md-banner info" role="status" aria-live="polite">
-            <span className="md-banner-icon">
-              <InfoIcon size={18} />
-            </span>
-            <span>{ant.statusMessage}</span>
-          </div>
+          {showStatusBanner && (
+            <div className="md-banner info" role="status" aria-live="polite">
+              <span className="md-banner-icon">
+                <InfoIcon size={18} />
+              </span>
+              <span>{ant.statusMessage}</span>
+            </div>
+          )}
 
-          {/* Scan & Connect (expandable horizontal card at top of all screens) */}
+          {/* Progressive connection slot: WebUSB notice -> Connect USB -> Scan & Connect */}
+          {!ant.webUsbSupported ? (
+            <section className="md-card md-usb-card error" role="alert">
+              <div className="md-usb-card-leading">
+                <span className="md-usb-card-icon error" aria-hidden="true">
+                  <WarningIcon size={20} />
+                </span>
+                <div className="md-usb-card-copy">
+                  <h2>WebUSB not supported in this browser</h2>
+                  <p>
+                    Open this app in Chrome, Chromium, Edge, or Brave (desktop or Android with
+                    USB-C OTG) to connect an ANT+ stick. Model Explorer still works offline.
+                  </p>
+                </div>
+              </div>
+            </section>
+          ) : !ant.stickConnected ? (
+            <section className="md-card md-usb-card" aria-live="polite">
+              <div className="md-usb-card-leading">
+                <span className="md-usb-card-icon" aria-hidden="true">
+                  {ant.busy ? <span className="md-spinner" /> : <UsbIcon size={20} />}
+                </span>
+                <div className="md-usb-card-copy">
+                  <h2>
+                    {ant.busy
+                      ? 'Connecting to ANT+ USB Stick…'
+                      : usbWasDisconnected
+                        ? 'USB Stick Disconnected'
+                        : 'Connect ANT+ USB Stick'}
+                  </h2>
+                  <p>
+                    {ant.busy
+                      ? 'Select your ANT+ receiver in the browser prompt.'
+                      : usbDisconnectDetail
+                        ? `Disconnected (${usbDisconnectDetail}). Plug it back in to scan for devices.`
+                        : 'Plug in your receiver to scan for rollers and power meters.'}
+                  </p>
+                  {ant.error && !ant.busy && (
+                    <span className="md-usb-card-error" role="alert">
+                      {ant.error}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="md-btn md-btn-filled"
+                onClick={() => void ant.connectStick()}
+                disabled={ant.busy}
+              >
+                {ant.busy ? (
+                  <>
+                    <span className="md-spinner sm" aria-hidden="true" />
+                    Connecting…
+                  </>
+                ) : (
+                  <>
+                    <UsbIcon size={18} />
+                    {usbWasDisconnected ? 'Reconnect USB' : 'Connect USB'}
+                  </>
+                )}
+              </button>
+            </section>
+          ) : (
           <section className={`md-card md-scan-card ${scanCardExpanded ? 'expanded' : ''}`}>
             <div className="md-scan-card-header">
               <button
@@ -1007,6 +1050,20 @@ export function App() {
                 </span>
                 <h2>Scan &amp; Connect</h2>
                 <span className="md-scan-summary-chips">
+                  {scanCardExpanded && (
+                    <span className="md-chip ok sm">
+                      <UsbIcon size={14} />
+                      {ant.stickName}
+                    </span>
+                  )}
+
+                  {scanCardExpanded && ant.scanning && (
+                    <span className="md-chip primary sm">
+                      <span className="md-pulse-dot" aria-hidden="true" />
+                      Listening…
+                    </span>
+                  )}
+
                   {ant.activeDevice ? (
                     <span
                       className={`md-chip ${
@@ -1063,10 +1120,6 @@ export function App() {
                       Roller PM: {isRollerPmAuto ? 'Auto-pair' : `#${rollerPairedPmId}`}
                     </span>
                   ) : null}
-
-                  {!ant.activeDevice && !ant.powerMeterDevice && (
-                    <span className="md-chip">Not connected</span>
-                  )}
                 </span>
               </button>
 
@@ -1093,7 +1146,7 @@ export function App() {
                         if (!scanCardExpanded) setScanCardExpanded(true);
                         void ant.startScan();
                       }}
-                      disabled={!ant.stickConnected || ant.busy}
+                      disabled={ant.busy}
                     >
                       Scan
                     </button>
@@ -1106,6 +1159,16 @@ export function App() {
                       Stop Scan
                     </button>
                   ))}
+
+                <button
+                  type="button"
+                  className={`md-btn sm ${scanCardExpanded ? 'md-btn-outlined' : 'md-btn-text'}`}
+                  onClick={() => void ant.disconnectStick()}
+                  disabled={ant.busy}
+                  title="Disconnect ANT+ USB Stick"
+                >
+                  Disconnect USB
+                </button>
 
                 <button
                   type="button"
@@ -1421,10 +1484,7 @@ export function App() {
                   }`}
                 >
                   <div className="md-scan-section-header">
-                    <div className="md-row" style={{ gap: 8 }}>
-                      <span className="md-scan-section-title">Nearby Devices</span>
-                      {ant.scanning && <span className="md-chip primary sm">Listening…</span>}
-                    </div>
+                    <span className="md-scan-section-title">Nearby Devices</span>
                     <MdSwitch
                       checked={showAllDevices}
                       onChange={setShowAllDevices}
@@ -1616,6 +1676,7 @@ export function App() {
               </div>
             )}
           </section>
+          )}
 
           {activeTab === 'calibration' ? (
             <div className="md-stack">
