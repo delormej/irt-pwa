@@ -159,6 +159,32 @@ export function buildMoveServoPayloads(
   ];
 }
 
+/**
+ * Build Page 0xF3 write options for one-click roller power meter pairing while
+ * preserving the roller's existing adjust/average/smoothing/min-speed tuning values.
+ */
+export function buildRollerPowerMeterPairingOpts(
+  current: FecPowerAdjustSettings,
+  powerMeterId: number,
+  persist = true,
+): {
+  powerMeterId: number;
+  adjustSeconds: number;
+  averageSeconds: number;
+  servoSmoothingSteps: number;
+  minAdjustSpeedMps: number;
+  persist: boolean;
+} {
+  return {
+    powerMeterId,
+    adjustSeconds: current.adjustSeconds,
+    averageSeconds: current.averageSeconds,
+    servoSmoothingSteps: current.servoSmoothingSteps,
+    minAdjustSpeedMps: current.minAdjustSpeedMps,
+    persist,
+  };
+}
+
 export const DEVICE_RX_TIMEOUT_MS = 8_000; // ~32 missed 4 Hz ANT+ broadcast packets
 
 export function evaluateConnectionState(params: {
@@ -1475,6 +1501,95 @@ export function useAntDevice() {
     [sendPayload],
   );
 
+  const pairRollerPowerMeter = useCallback(
+    async (powerMeterId: number, persist = true): Promise<boolean> => {
+      const stick = stickRef.current;
+      const dev = activeDeviceRef.current;
+      if (!stick || !dev) {
+        setError('Connect a roller before pairing a power meter to it.');
+        return false;
+      }
+
+      setError(null);
+      setBusy(true);
+      try {
+        let current = fecPowerAdjustRef.current;
+        if (!current) {
+          setStatusMessage('Reading roller power-meter settings…');
+          await stick
+            .sendAcknowledged(
+              encodeRequestDataPage(AntPage.IRT_POWER_ADJUST),
+              2,
+              'Req 0xF3 before pairing',
+            )
+            .catch(() => {});
+          for (let i = 0; i < 16 && !fecPowerAdjustRef.current; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          current = fecPowerAdjustRef.current;
+        }
+
+        if (!current) {
+          setError(
+            'Could not read roller power-meter settings (Page 0xF3). Make sure the roller is awake and try again.',
+          );
+          return false;
+        }
+
+        const opts = buildRollerPowerMeterPairingOpts(current, powerMeterId, persist);
+        const payload = encodeFecWritePowerAdjust(opts);
+        const label =
+          powerMeterId === 0xffff
+            ? 'Unpair roller power meter (0xF3)'
+            : powerMeterId === 0
+              ? 'Auto-pair roller power meter (0xF3)'
+              : `Pair roller to PM #${powerMeterId} (0xF3)`;
+        await stick.sendAcknowledged(payload, 5, label);
+        await new Promise((r) => setTimeout(r, 400));
+        await stick
+          .sendAcknowledged(encodeRequestDataPage(AntPage.IRT_POWER_ADJUST), 2, 'Verify 0xF3')
+          .catch(() => {});
+
+        if (powerMeterId === 0xffff) {
+          setStatusMessage(
+            persist
+              ? 'Unpaired power meter from roller (saved). Standalone roller power is active.'
+              : 'Unpaired power meter from roller (RAM only). Standalone roller power is active.',
+          );
+        } else if (powerMeterId === 0) {
+          setStatusMessage(
+            persist
+              ? 'Roller set to auto-pair any nearby power meter (saved).'
+              : 'Roller set to auto-pair any nearby power meter (RAM only).',
+          );
+        } else {
+          setStatusMessage(
+            persist
+              ? `Paired roller to Power Meter #${powerMeterId} (saved).`
+              : `Paired roller to Power Meter #${powerMeterId} (RAM only).`,
+          );
+        }
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
+
+  const pairAndConnectPowerMeter = useCallback(
+    async (deviceId: number, persist = true): Promise<boolean> => {
+      if (!stickRef.current) return false;
+      await connectPowerMeter(deviceId);
+      if (!activeDeviceRef.current) return true;
+      return pairRollerPowerMeter(deviceId, persist);
+    },
+    [connectPowerMeter, pairRollerPowerMeter],
+  );
+
   const writeFecUserConfig = useCallback(
     async (opts: { userWeightKg?: number; bikeWeightKg?: number; wheelSizeMm?: number }) => {
       try {
@@ -1627,6 +1742,8 @@ export function useAntDevice() {
     disconnectDevice,
     connectPowerMeter,
     disconnectPowerMeter,
+    pairRollerPowerMeter,
+    pairAndConnectPowerMeter,
     startRecording,
     stopRecording,
     recordMarker,

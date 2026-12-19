@@ -81,6 +81,7 @@ import {
   ChevronDownIcon,
   InfoIcon,
   InsightsIcon,
+  LinkIcon,
   MemoryIcon,
   MoonIcon,
   RecordDotIcon,
@@ -91,6 +92,7 @@ import {
   SpeedIcon,
   StopIcon,
   SunIcon,
+  SwapHorizIcon,
   TerminalIcon,
   TuneIcon,
   UsbIcon,
@@ -114,13 +116,15 @@ const DEVICE_TYPE_LABELS: Record<number, string> = {
 function getSignalInfo(device: {
   rssiDbm?: number;
   rssiAgc?: number;
-}): { level: 1 | 2 | 3 | 4; title: string } | null {
+}): { level: 1 | 2 | 3 | 4; tier: string; title: string } | null {
   if (device.rssiDbm !== undefined) {
     const level: 1 | 2 | 3 | 4 =
       device.rssiDbm >= -55 ? 4 : device.rssiDbm >= -68 ? 3 : device.rssiDbm >= -80 ? 2 : 1;
+    const tier = level === 4 ? 'Strong' : level === 3 ? 'Good' : level === 2 ? 'Fair' : 'Weak';
     return {
       level,
-      title: `Scan signal: ${device.rssiDbm} dBm`,
+      tier,
+      title: `Scan signal: ${device.rssiDbm} dBm (${tier})`,
     };
   }
   if (device.rssiAgc !== undefined) {
@@ -130,6 +134,7 @@ function getSignalInfo(device: {
     const tier = level === 4 ? 'Strong' : level === 3 ? 'Good' : level === 2 ? 'Fair' : 'Weak';
     return {
       level,
+      tier,
       title: `${tier} scan signal (AGC ${device.rssiAgc.toFixed(1)})`,
     };
   }
@@ -250,17 +255,18 @@ export function App() {
   const [manualId, setManualId] = useState('0');
   const [manualPmId, setManualPmId] = useState('0');
   const [showAllDevices, setShowAllDevices] = useState(false);
+  const [manualEntryOpen, setManualEntryOpen] = useState(false);
 
-  // Expandable Scan & Connect card: collapsed when connected, expanded when disconnected
+  // Expandable Scan & Connect card: keep open until the user clicks Hide (auto-expand when all devices disconnect)
   const isAnyDeviceConnected =
     ant.deviceConnectionState === 'connected' || ant.powerMeterConnectionState === 'connected';
   const [scanCardExpanded, setScanCardExpanded] = useState<boolean>(!isAnyDeviceConnected);
   const prevAnyConnectedRef = useRef<boolean>(isAnyDeviceConnected);
   useEffect(() => {
-    if (prevAnyConnectedRef.current !== isAnyDeviceConnected) {
-      prevAnyConnectedRef.current = isAnyDeviceConnected;
-      setScanCardExpanded(!isAnyDeviceConnected);
+    if (prevAnyConnectedRef.current && !isAnyDeviceConnected) {
+      setScanCardExpanded(true);
     }
+    prevAnyConnectedRef.current = isAnyDeviceConnected;
   }, [isAnyDeviceConnected]);
 
   // Servo & trainer mode controls
@@ -544,39 +550,22 @@ export function App() {
     }
   };
 
-  const visibleDevices = ant.discovered.filter((d) =>
-    showAllDevices
-      ? true
-      : d.deviceType === DeviceType.FEC || d.deviceType === DeviceType.BIKE_POWER,
-  );
-
-  // Include activeDevice and powerMeterDevice in the Scan & Connect list even if connected manually
-  const listedDevices = (() => {
-    const extra: typeof visibleDevices = [];
-    const hasEntry = (id: number, type: number) =>
-      visibleDevices.some((d) => d.deviceId === id && d.deviceType === type) ||
-      extra.some((d) => d.deviceId === id && d.deviceType === type);
-
-    if (ant.activeDevice && !hasEntry(ant.activeDevice.deviceId, ant.activeDevice.deviceType)) {
-      extra.push({
-        deviceId: ant.activeDevice.deviceId,
-        deviceType: ant.activeDevice.deviceType,
-        transmissionType: 0,
-        lastSeenMs: 0,
-      });
-    }
-    if (
-      ant.powerMeterDevice &&
-      !hasEntry(ant.powerMeterDevice.deviceId, ant.powerMeterDevice.deviceType)
-    ) {
-      extra.push({
-        deviceId: ant.powerMeterDevice.deviceId,
-        deviceType: ant.powerMeterDevice.deviceType,
-        transmissionType: 0,
-        lastSeenMs: 0,
-      });
-    }
-    const sortedVisible = [...visibleDevices].sort((a, b) => {
+  const nearbyDevices = ant.discovered
+    .filter((d) =>
+      showAllDevices
+        ? true
+        : d.deviceType === DeviceType.FEC || d.deviceType === DeviceType.BIKE_POWER,
+    )
+    .filter((d) => {
+      const isActiveRoller =
+        ant.activeDevice?.deviceId === d.deviceId &&
+        ant.activeDevice?.deviceType === d.deviceType;
+      const isActivePm =
+        ant.powerMeterDevice?.deviceId === d.deviceId &&
+        ant.powerMeterDevice?.deviceType === d.deviceType;
+      return !isActiveRoller && !isActivePm;
+    })
+    .sort((a, b) => {
       // Higher dBm = stronger; lower AGC gain = stronger (negate AGC so higher score = stronger).
       const aScore =
         a.rssiDbm !== undefined ? a.rssiDbm : a.rssiAgc !== undefined ? -a.rssiAgc : -999;
@@ -585,8 +574,31 @@ export function App() {
       if (bScore !== aScore) return bScore - aScore;
       return a.deviceId - b.deviceId;
     });
-    return [...extra, ...sortedVisible];
-  })();
+
+  const rollerPairedPmId = ant.fecPowerAdjust?.powerMeterId ?? null;
+  const isRollerPmAuto = rollerPairedPmId === 0;
+  const isRollerPmSpecific =
+    rollerPairedPmId !== null && rollerPairedPmId > 0 && rollerPairedPmId < 0xffff;
+  const appPmId = ant.powerMeterDevice?.deviceId ?? null;
+  const isPmLinkedToRoller = Boolean(
+    ant.activeDevice &&
+      ant.powerMeterDevice &&
+      appPmId !== null &&
+      appPmId > 0 &&
+      rollerPairedPmId === appPmId,
+  );
+  const canQuickPairAppPm = Boolean(
+    ant.activeDevice &&
+      ant.powerMeterDevice &&
+      appPmId !== null &&
+      appPmId > 0 &&
+      !isPmLinkedToRoller,
+  );
+  const getFriendlyDeviceName = (deviceType: number) => {
+    if (deviceType === DeviceType.FEC) return 'Smart Roller';
+    if (deviceType === DeviceType.BIKE_POWER) return 'Bike Power Meter';
+    return DEVICE_TYPE_LABELS[deviceType] ?? `ANT+ 0x${deviceType.toString(16)}`;
+  };
 
   const devicePillClass =
     ant.deviceConnectionState === 'connected'
@@ -1005,7 +1017,7 @@ export function App() {
                             : 'danger'
                       }`}
                     >
-                      Roller #{ant.activeDevice.deviceId}
+                      Roller #{ant.activeDevice.deviceId || 'Any'}
                       {ant.deviceConnectionState === 'searching'
                         ? ' · Searching…'
                         : ant.deviceConnectionState === 'lost'
@@ -1013,17 +1025,30 @@ export function App() {
                           : ''}
                     </span>
                   ) : null}
+
+                  {isPmLinkedToRoller && (
+                    <span
+                      className="md-scan-link-indicator"
+                      title="Roller is paired to this power meter"
+                      aria-label="Linked to roller"
+                    >
+                      <SwapHorizIcon size={16} />
+                    </span>
+                  )}
+
                   {ant.powerMeterDevice ? (
                     <span
                       className={`md-chip ${
-                        ant.powerMeterConnectionState === 'connected'
-                          ? 'tertiary'
-                          : ant.powerMeterConnectionState === 'searching'
-                            ? 'warn'
-                            : 'danger'
+                        isPmLinkedToRoller
+                          ? 'ok'
+                          : ant.powerMeterConnectionState === 'connected'
+                            ? 'tertiary'
+                            : ant.powerMeterConnectionState === 'searching'
+                              ? 'warn'
+                              : 'danger'
                       }`}
                     >
-                      PM #{ant.powerMeterDevice.deviceId}
+                      PM #{ant.powerMeterDevice.deviceId || 'Any'}
                       {ant.powerMeterConnectionState === 'connected' &&
                       ant.powerMeterTelemetry?.instantPowerW !== undefined
                         ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
@@ -1033,7 +1058,12 @@ export function App() {
                             ? ' · No signal'
                             : ''}
                     </span>
+                  ) : ant.activeDevice && (isRollerPmAuto || isRollerPmSpecific) ? (
+                    <span className="md-chip primary">
+                      Roller PM: {isRollerPmAuto ? 'Auto-pair' : `#${rollerPairedPmId}`}
+                    </span>
                   ) : null}
+
                   {!ant.activeDevice && !ant.powerMeterDevice && (
                     <span className="md-chip">Not connected</span>
                   )}
@@ -1041,33 +1071,42 @@ export function App() {
               </button>
 
               <div className="md-row">
-                {scanCardExpanded && (
-                  <>
-                    <MdSwitch
-                      checked={showAllDevices}
-                      onChange={setShowAllDevices}
-                      label="All ANT+"
-                    />
-                    {!ant.scanning ? (
-                      <button
-                        type="button"
-                        className="md-btn md-btn-filled sm"
-                        onClick={() => void ant.startScan()}
-                        disabled={!ant.stickConnected || ant.busy}
-                      >
-                        Scan
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="md-btn md-btn-tonal sm"
-                        onClick={() => void ant.stopScan()}
-                      >
-                        Stop Scan
-                      </button>
-                    )}
-                  </>
+                {!scanCardExpanded && canQuickPairAppPm && appPmId !== null && (
+                  <button
+                    type="button"
+                    className="md-btn md-btn-filled sm"
+                    onClick={() => void ant.pairRollerPowerMeter(appPmId, true)}
+                    disabled={ant.busy}
+                    title="Pair this power meter to your roller (saved to roller, preserves smoothing settings)"
+                  >
+                    <LinkIcon size={16} />
+                    {isRollerPmSpecific ? `Pair #${appPmId}` : 'Pair to Roller'}
+                  </button>
                 )}
+
+                {(scanCardExpanded || !ant.activeDevice) &&
+                  (!ant.scanning ? (
+                    <button
+                      type="button"
+                      className="md-btn md-btn-filled sm"
+                      onClick={() => {
+                        if (!scanCardExpanded) setScanCardExpanded(true);
+                        void ant.startScan();
+                      }}
+                      disabled={!ant.stickConnected || ant.busy}
+                    >
+                      Scan
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="md-btn md-btn-tonal sm"
+                      onClick={() => void ant.stopScan()}
+                    >
+                      Stop Scan
+                    </button>
+                  ))}
+
                 <button
                   type="button"
                   className="md-btn md-btn-text sm"
@@ -1085,245 +1124,494 @@ export function App() {
             </div>
 
             {scanCardExpanded && (
-              <div id="scan-connect-panel" className="md-scan-card-body">
-                <div className="md-list">
-                  {listedDevices.length === 0 ? (
-                    <div className="md-muted">
-                      {ant.scanning
-                        ? 'Listening for ANT+ broadcasts…'
-                        : 'Select Scan to discover nearby rollers, or connect manually.'}
+              <div id="scan-connect-panel" className="md-scan-panel">
+                {/* Zone A: Your Setup (Smart Roller <-> Link Bridge <-> Power Meter) */}
+                {(ant.activeDevice || ant.powerMeterDevice) && (
+                  <div className="md-scan-section">
+                    <div className="md-scan-section-header">
+                      <span className="md-scan-section-title">Your Setup</span>
+                      <span className="md-muted md-scan-section-hint">
+                        {isPmLinkedToRoller
+                          ? 'ERG & hills match your bike power meter'
+                          : canQuickPairAppPm
+                            ? 'Tap Pair to Roller so ERG matches your power meter'
+                            : ''}
+                      </span>
                     </div>
-                  ) : (
-                    listedDevices.map((d) => {
-                      const isSelectedRoller =
-                        ant.activeDevice?.deviceId === d.deviceId &&
-                        ant.activeDevice?.deviceType === d.deviceType;
-                      const isSelectedPm =
-                        ant.powerMeterDevice?.deviceId === d.deviceId &&
-                        ant.powerMeterDevice?.deviceType === d.deviceType;
-                      const itemToneClass = isSelectedRoller
-                        ? ant.deviceConnectionState === 'connected'
-                          ? 'selected-ok'
-                          : ant.deviceConnectionState === 'searching'
-                            ? 'selected-warn'
-                            : 'selected-danger'
-                        : isSelectedPm
-                          ? ant.powerMeterConnectionState === 'connected'
-                            ? 'selected-pm'
-                            : ant.powerMeterConnectionState === 'searching'
-                              ? 'selected-warn'
-                              : 'selected-danger'
-                          : '';
-                      return (
+
+                    <div className="md-setup-grid">
+                      {/* Left Tile: Smart Roller */}
+                      {ant.activeDevice ? (
                         <div
-                          className={`md-list-item ${itemToneClass}`}
-                          key={`${d.deviceId}-${d.deviceType}`}
+                          className={`md-setup-tile ${
+                            ant.deviceConnectionState === 'connected'
+                              ? 'tone-ok'
+                              : ant.deviceConnectionState === 'searching'
+                                ? 'tone-warn'
+                                : 'tone-danger'
+                          }`}
                         >
-                          <div className="md-list-leading">
-                            <span className="md-list-avatar">
-                              {d.deviceType === DeviceType.BIKE_POWER ? (
-                                <BoltIcon size={20} />
-                              ) : (
+                          <div className="md-setup-tile-top">
+                            <div className="md-list-leading">
+                              <span className="md-list-avatar">
                                 <SensorsIcon size={20} />
-                              )}
-                            </span>
-                            <div className="md-list-text">
-                              <span className="md-list-headline">
-                                ID {d.deviceId || 'Wildcard'}
                               </span>
-                              <span className="md-list-supporting">
-                                {DEVICE_TYPE_LABELS[d.deviceType] ??
-                                  `0x${d.deviceType.toString(16)}`}
-                                {!isSelectedRoller &&
-                                  !isSelectedPm &&
-                                  (() => {
-                                    const sig = getSignalInfo(d);
-                                    if (!sig) return null;
-                                    return (
+                              <div className="md-list-text">
+                                <span className="md-list-headline">Smart Roller</span>
+                                <span className="md-list-supporting mono">
+                                  ID #{ant.activeDevice.deviceId || 'Any'}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`md-chip sm ${
+                                ant.deviceConnectionState === 'connected'
+                                  ? 'ok'
+                                  : ant.deviceConnectionState === 'searching'
+                                    ? 'warn'
+                                    : 'danger'
+                              }`}
+                            >
+                              {ant.deviceConnectionState === 'connected'
+                                ? 'Connected'
+                                : ant.deviceConnectionState === 'searching'
+                                  ? 'Searching…'
+                                  : 'No signal'}
+                            </span>
+                          </div>
+                          <div className="md-setup-tile-actions">
+                            {ant.deviceConnectionState === 'connected' && (
+                              <button
+                                type="button"
+                                className="md-btn md-btn-tonal sm"
+                                onClick={() => void ant.blinkLed()}
+                                disabled={ant.busy}
+                                title="Blink the status LED on this roller to identify it"
+                              >
+                                Blink LED
+                              </button>
+                            )}
+                            {ant.deviceConnectionState === 'lost' && (
+                              <button
+                                type="button"
+                                className="md-btn md-btn-filled sm"
+                                onClick={() => void ant.connectDevice(ant.activeDevice!.deviceId)}
+                                disabled={ant.busy}
+                              >
+                                Reconnect
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="md-btn md-btn-outlined sm md-push-end"
+                              onClick={() => void ant.disconnectDevice()}
+                              disabled={ant.busy}
+                            >
+                              Disconnect
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="md-setup-tile empty">
+                          <div className="md-list-headline">Smart Roller</div>
+                          <p className="md-muted" style={{ fontSize: '0.8rem', margin: 0 }}>
+                            Not connected yet. Tap <strong>Scan</strong> above to find your Inside
+                            Ride roller.
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Center Link Bridge: One-click Roller <-> Power Meter pairing */}
+                      <div className="md-setup-bridge">
+                        {!ant.activeDevice ? (
+                          <span className="md-setup-bridge-arrow" aria-hidden="true">
+                            <SwapHorizIcon size={18} />
+                          </span>
+                        ) : isPmLinkedToRoller ? (
+                          <>
+                            <span className="md-chip ok">
+                              <SwapHorizIcon size={15} />
+                              Linked to Roller
+                            </span>
+                            <button
+                              type="button"
+                              className="md-btn md-btn-text sm"
+                              onClick={() => void ant.pairRollerPowerMeter(0xffff, true)}
+                              disabled={ant.busy}
+                              title="Disable external power meter pairing on the roller (saved)"
+                            >
+                              Unpair
+                            </button>
+                          </>
+                        ) : canQuickPairAppPm && appPmId !== null ? (
+                          <>
+                            {isRollerPmSpecific && (
+                              <span className="md-chip warn">Paired to #{rollerPairedPmId}</span>
+                            )}
+                            {isRollerPmAuto && (
+                              <span className="md-chip primary">Auto-pair ON</span>
+                            )}
+                            <button
+                              type="button"
+                              className="md-btn md-btn-filled sm"
+                              onClick={() => void ant.pairRollerPowerMeter(appPmId, true)}
+                              disabled={ant.busy}
+                              title="Save this power meter ID to your roller so ERG & hills match it (preserves smoothing settings)"
+                            >
+                              <LinkIcon size={16} />
+                              {isRollerPmSpecific ? `Pair #${appPmId}` : 'Pair to Roller'}
+                            </button>
+                            {(isRollerPmSpecific || isRollerPmAuto) && (
+                              <button
+                                type="button"
+                                className="md-btn md-btn-text sm"
+                                onClick={() => void ant.pairRollerPowerMeter(0xffff, true)}
+                                disabled={ant.busy}
+                              >
+                                Unpair
+                              </button>
+                            )}
+                            {!isRollerPmSpecific && !isRollerPmAuto && (
+                              <span className="md-setup-bridge-note">1 click · saved</span>
+                            )}
+                          </>
+                        ) : isRollerPmAuto ? (
+                          <>
+                            <span className="md-chip primary">Auto-pair ON</span>
+                            <button
+                              type="button"
+                              className="md-btn md-btn-text sm"
+                              onClick={() => void ant.pairRollerPowerMeter(0xffff, true)}
+                              disabled={ant.busy}
+                            >
+                              Turn off
+                            </button>
+                          </>
+                        ) : isRollerPmSpecific ? (
+                          <>
+                            <span className="md-chip primary">Roller PM #{rollerPairedPmId}</span>
+                            <button
+                              type="button"
+                              className="md-btn md-btn-text sm"
+                              onClick={() => void ant.pairRollerPowerMeter(0xffff, true)}
+                              disabled={ant.busy}
+                            >
+                              Unpair
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="md-btn md-btn-tonal sm"
+                              onClick={() => void ant.pairRollerPowerMeter(0, true)}
+                              disabled={ant.busy}
+                              title="Let the roller automatically connect to any nearby ANT+ power meter (ID 0)"
+                            >
+                              Auto-pair any PM
+                            </button>
+                            <span className="md-setup-bridge-note">or pick below</span>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Right Tile: Power Meter */}
+                      {ant.powerMeterDevice ? (
+                        <div
+                          className={`md-setup-tile ${
+                            isPmLinkedToRoller
+                              ? 'tone-ok'
+                              : ant.powerMeterConnectionState === 'connected'
+                                ? 'tone-pm'
+                                : ant.powerMeterConnectionState === 'searching'
+                                  ? 'tone-warn'
+                                  : 'tone-danger'
+                          }`}
+                        >
+                          <div className="md-setup-tile-top">
+                            <div className="md-list-leading">
+                              <span className="md-list-avatar pm">
+                                <BoltIcon size={20} />
+                              </span>
+                              <div className="md-list-text">
+                                <span className="md-list-headline">Power Meter</span>
+                                <span className="md-list-supporting">
+                                  <span className="mono">
+                                    ID #{ant.powerMeterDevice.deviceId || 'Any'}
+                                  </span>
+                                  <span>·</span>
+                                  <span>
+                                    {isPmLinkedToRoller ? 'App & Roller' : 'View only'}
+                                  </span>
+                                </span>
+                              </div>
+                            </div>
+                            {ant.powerMeterConnectionState === 'connected' &&
+                            ant.powerMeterTelemetry?.instantPowerW !== undefined ? (
+                              <span className="md-setup-watts mono">
+                                {ant.powerMeterTelemetry.instantPowerW} W
+                              </span>
+                            ) : (
+                              <span
+                                className={`md-chip sm ${
+                                  ant.powerMeterConnectionState === 'connected'
+                                    ? 'tertiary'
+                                    : ant.powerMeterConnectionState === 'searching'
+                                      ? 'warn'
+                                      : 'danger'
+                                }`}
+                              >
+                                {ant.powerMeterConnectionState === 'connected'
+                                  ? 'Connected'
+                                  : ant.powerMeterConnectionState === 'searching'
+                                    ? 'Searching…'
+                                    : 'No signal'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="md-setup-tile-actions">
+                            {ant.powerMeterConnectionState === 'connected' && (
+                              <span className="md-muted" style={{ fontSize: '0.78rem' }}>
+                                {isPmLinkedToRoller
+                                  ? 'Paired to roller'
+                                  : 'Showing live watts in app'}
+                              </span>
+                            )}
+                            {ant.powerMeterConnectionState === 'lost' && (
+                              <button
+                                type="button"
+                                className="md-btn md-btn-filled sm"
+                                onClick={() =>
+                                  void ant.connectPowerMeter(ant.powerMeterDevice!.deviceId)
+                                }
+                                disabled={ant.busy}
+                              >
+                                Reconnect
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="md-btn md-btn-outlined sm md-push-end"
+                              onClick={() => void ant.disconnectPowerMeter()}
+                              disabled={ant.busy}
+                            >
+                              Disconnect
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="md-setup-tile empty">
+                          <div className="md-list-headline">
+                            Power Meter <span className="md-muted">(Optional)</span>
+                          </div>
+                          <p className="md-muted" style={{ fontSize: '0.8rem', margin: 0 }}>
+                            Pair your bike’s power meter so ERG workouts match it, or connect it
+                            for live watts comparison.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Zone B: Nearby Devices (discovered via Scan) */}
+                <div
+                  className={`md-scan-section ${
+                    ant.activeDevice || ant.powerMeterDevice ? 'with-divider' : ''
+                  }`}
+                >
+                  <div className="md-scan-section-header">
+                    <div className="md-row" style={{ gap: 8 }}>
+                      <span className="md-scan-section-title">Nearby Devices</span>
+                      {ant.scanning && <span className="md-chip primary sm">Listening…</span>}
+                    </div>
+                    <MdSwitch
+                      checked={showAllDevices}
+                      onChange={setShowAllDevices}
+                      label="All ANT+"
+                    />
+                  </div>
+
+                  <div className="md-list">
+                    {nearbyDevices.length === 0 ? (
+                      <div className="md-muted" style={{ fontSize: '0.85rem' }}>
+                        {ant.scanning
+                          ? 'Listening for ANT+ broadcasts… spin your rollers or pedals to wake them.'
+                          : ant.activeDevice || ant.powerMeterDevice
+                            ? 'No other nearby devices found. Tap Scan to search again.'
+                            : 'Tap Scan to discover nearby rollers and power meters, or enter an ID manually below.'}
+                      </div>
+                    ) : (
+                      nearbyDevices.map((d) => {
+                        const isPm = d.deviceType === DeviceType.BIKE_POWER;
+                        const isRoller = d.deviceType === DeviceType.FEC;
+                        const sig = getSignalInfo(d);
+                        const isAlreadyPairedToRoller = isPm && rollerPairedPmId === d.deviceId;
+                        return (
+                          <div className="md-list-item" key={`${d.deviceId}-${d.deviceType}`}>
+                            <div className="md-list-leading">
+                              <span className={`md-list-avatar ${isPm ? 'pm' : ''}`}>
+                                {isPm ? <BoltIcon size={20} /> : <SensorsIcon size={20} />}
+                              </span>
+                              <div className="md-list-text">
+                                <span className="md-list-headline">
+                                  {getFriendlyDeviceName(d.deviceType)}
+                                </span>
+                                <span className="md-list-supporting">
+                                  <span className="mono">ID #{d.deviceId || 'Wildcard'}</span>
+                                  {sig && (
+                                    <>
+                                      <span>·</span>
                                       <span
                                         className={`md-signal-badge level-${sig.level}`}
                                         title={sig.title}
                                         aria-label={sig.title}
                                       >
-                                        <SignalBarsIcon level={sig.level} size={15} />
+                                        <SignalBarsIcon level={sig.level} size={14} />
+                                        <span className="md-signal-tier">{sig.tier}</span>
                                       </span>
-                                    );
-                                  })()}
-                              </span>
-                            </div>
-                          </div>
-
-                          {isSelectedRoller ? (
-                            <div className="md-row">
-                              {ant.deviceConnectionState === 'connected' && (
-                                <>
-                                  <span className="md-chip ok">Roller Connected</span>
-                                  <button
-                                    type="button"
-                                    className="md-btn md-btn-tonal sm"
-                                    onClick={() => void ant.blinkLed()}
-                                    disabled={ant.busy}
-                                    title="Blink the status LED on this roller to identify it"
-                                  >
-                                    Blink LED
-                                  </button>
-                                </>
-                              )}
-                              {ant.deviceConnectionState === 'searching' && (
-                                <span className="md-chip warn">Searching…</span>
-                              )}
-                              {ant.deviceConnectionState === 'lost' && (
-                                <>
-                                  <span className="md-chip danger">No signal</span>
-                                  <button
-                                    type="button"
-                                    className="md-btn md-btn-filled sm"
-                                    onClick={() => void ant.connectDevice(d.deviceId)}
-                                    disabled={ant.busy}
-                                  >
-                                    Reconnect
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                className="md-btn md-btn-outlined sm"
-                                onClick={() => void ant.disconnectDevice()}
-                                disabled={ant.busy}
-                              >
-                                Disconnect
-                              </button>
-                            </div>
-                          ) : isSelectedPm ? (
-                            <div className="md-row">
-                              {ant.powerMeterConnectionState === 'connected' && (
-                                <span className="md-chip tertiary">
-                                  PM Connected
-                                  {ant.powerMeterTelemetry?.instantPowerW !== undefined
-                                    ? ` · ${ant.powerMeterTelemetry.instantPowerW} W`
-                                    : ''}
+                                    </>
+                                  )}
                                 </span>
-                              )}
-                              {ant.powerMeterConnectionState === 'searching' && (
-                                <span className="md-chip warn">PM Searching…</span>
-                              )}
-                              {ant.powerMeterConnectionState === 'lost' && (
-                                <>
-                                  <span className="md-chip danger">PM No signal</span>
-                                  <button
-                                    type="button"
-                                    className="md-btn md-btn-filled sm"
-                                    onClick={() => void ant.connectPowerMeter(d.deviceId)}
-                                    disabled={ant.busy}
-                                  >
-                                    Reconnect
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                className="md-btn md-btn-outlined sm"
-                                onClick={() => void ant.disconnectPowerMeter()}
-                                disabled={ant.busy}
-                              >
-                                Disconnect
-                              </button>
+                              </div>
                             </div>
-                          ) : (
+
                             <div className="md-row">
-                              {d.deviceType === DeviceType.FEC && !ant.activeDevice && (
+                              {isAlreadyPairedToRoller && (
+                                <span className="md-chip ok sm">Paired to Roller</span>
+                              )}
+
+                              {isRoller && !ant.activeDevice && (
                                 <button
                                   type="button"
                                   className="md-btn md-btn-filled sm"
                                   onClick={() => void ant.connectDevice(d.deviceId)}
                                   disabled={ant.busy}
                                 >
-                                  Connect Roller
+                                  Connect
                                 </button>
                               )}
-                              {d.deviceType === DeviceType.BIKE_POWER && !ant.powerMeterDevice && (
-                                <button
-                                  type="button"
-                                  className="md-btn md-btn-tonal sm"
-                                  onClick={() => void ant.connectPowerMeter(d.deviceId)}
-                                  disabled={ant.busy}
-                                  title="Pair as external Bike Power meter on ANT+ Channel 1"
-                                >
-                                  Pair as PM
-                                </button>
+
+                              {isPm && !ant.powerMeterDevice && (
+                                <>
+                                  {ant.activeDevice && (
+                                    <button
+                                      type="button"
+                                      className="md-btn md-btn-filled sm"
+                                      onClick={() =>
+                                        void ant.pairAndConnectPowerMeter(d.deviceId, true)
+                                      }
+                                      disabled={ant.busy}
+                                      title="Pair this power meter to your roller (saved) and connect live watts to the app"
+                                    >
+                                      Pair
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className={`md-btn sm ${
+                                      ant.activeDevice ? 'md-btn-outlined' : 'md-btn-tonal'
+                                    }`}
+                                    onClick={() => void ant.connectPowerMeter(d.deviceId)}
+                                    disabled={ant.busy}
+                                    title="Connect to the app for live watts only (does not change roller pairing)"
+                                  >
+                                    Connect
+                                  </button>
+                                </>
                               )}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
 
-                <div className="md-scan-manual-col">
-                  <div className="md-field-group">
-                    <span className="md-field-label">Direct Connect FE-C Roller (0x11)</span>
-                    <div className="md-field-row">
-                      <input
-                        type="number"
-                        className="md-input"
-                        value={manualId}
-                        onChange={(e) => setManualId(e.target.value)}
-                        placeholder="ID (0=any)"
-                        style={{ width: 120 }}
-                      />
-                      <button
-                        type="button"
-                        className="md-btn md-btn-tonal sm"
-                        onClick={() => void ant.connectDevice(Number(manualId) || 0)}
-                        disabled={!ant.stickConnected || ant.busy || Boolean(ant.activeDevice)}
-                        title={
-                          ant.activeDevice
-                            ? 'Disconnect the current roller before connecting another'
-                            : 'Connect to an ANT+ FE-C roller'
-                        }
-                      >
-                        Connect Roller
-                      </button>
-                    </div>
-                  </div>
+                {/* Zone C: Progressive disclosure for manual ANT+ ID entry */}
+                <div className="md-scan-manual-wrap">
+                  <button
+                    type="button"
+                    className="md-scan-manual-toggle"
+                    aria-expanded={manualEntryOpen}
+                    onClick={() => setManualEntryOpen((v) => !v)}
+                  >
+                    <span className={`md-scan-chevron ${manualEntryOpen ? 'expanded' : ''}`}>
+                      <ChevronDownIcon size={16} />
+                    </span>
+                    <span>Enter ANT+ ID manually</span>
+                  </button>
 
-                  <div className="md-field-group">
-                    <span className="md-field-label">External Power Meter (ANT+ Channel 1)</span>
-                    <div className="md-field-row">
-                      <input
-                        type="number"
-                        className="md-input"
-                        value={manualPmId}
-                        onChange={(e) => setManualPmId(e.target.value)}
-                        placeholder="PM ID (0=any)"
-                        style={{ width: 120 }}
-                      />
-                      <button
-                        type="button"
-                        className="md-btn md-btn-tonal sm"
-                        onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
-                        disabled={!ant.stickConnected || ant.busy || Boolean(ant.powerMeterDevice)}
-                        title={
-                          ant.powerMeterDevice
-                            ? 'Unpair the current power meter before pairing another'
-                            : 'Open ANT+ Channel 1 for an external Bike Power meter'
-                        }
-                      >
-                        Pair PM
-                      </button>
-                      {ant.powerMeterDevice && (
-                        <button
-                          type="button"
-                          className="md-btn md-btn-outlined sm"
-                          onClick={() => void ant.disconnectPowerMeter()}
-                          disabled={ant.busy}
-                        >
-                          Unpair PM
-                        </button>
-                      )}
+                  {manualEntryOpen && (
+                    <div className="md-scan-manual-grid">
+                      <div className="md-field-group">
+                        <span className="md-field-label">Roller ANT+ ID (FE-C)</span>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input"
+                            value={manualId}
+                            onChange={(e) => setManualId(e.target.value)}
+                            placeholder="e.g. 12345 (0=any)"
+                            style={{ width: 150 }}
+                          />
+                          <button
+                            type="button"
+                            className="md-btn md-btn-tonal sm"
+                            onClick={() => void ant.connectDevice(Number(manualId) || 0)}
+                            disabled={!ant.stickConnected || ant.busy || Boolean(ant.activeDevice)}
+                            title={
+                              ant.activeDevice
+                                ? 'Disconnect the current roller before connecting another'
+                                : 'Connect to an ANT+ FE-C roller'
+                            }
+                          >
+                            Connect
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="md-field-group">
+                        <span className="md-field-label">Power Meter ANT+ ID</span>
+                        <div className="md-field-row">
+                          <input
+                            type="number"
+                            className="md-input"
+                            value={manualPmId}
+                            onChange={(e) => setManualPmId(e.target.value)}
+                            placeholder="e.g. 54321 (0=any)"
+                            style={{ width: 150 }}
+                          />
+                          {ant.activeDevice && (
+                            <button
+                              type="button"
+                              className="md-btn md-btn-filled sm"
+                              onClick={() =>
+                                void ant.pairAndConnectPowerMeter(Number(manualPmId) || 0, true)
+                              }
+                              disabled={!ant.stickConnected || ant.busy}
+                              title="Pair this power meter to your roller (saved) and connect live watts to the app"
+                            >
+                              Pair
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`md-btn sm ${
+                              ant.activeDevice ? 'md-btn-outlined' : 'md-btn-tonal'
+                            }`}
+                            onClick={() => void ant.connectPowerMeter(Number(manualPmId) || 0)}
+                            disabled={
+                              !ant.stickConnected || ant.busy || Boolean(ant.powerMeterDevice)
+                            }
+                            title="Connect to the app for live watts only (does not change roller pairing)"
+                          >
+                            Connect
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2218,6 +2506,11 @@ export function App() {
                           </button>
                         </div>
                       </div>
+                      <span className="md-field-hint">
+                        Quick one-click pairing is available in <strong>Scan &amp; Connect</strong>{' '}
+                        above. Use these controls to tune smoothing/adjust timing or override the
+                        saved ID manually.
+                      </span>
                       <div className="md-row">
                         <label className="md-choice-item">
                           <input
